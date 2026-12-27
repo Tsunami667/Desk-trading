@@ -20,7 +20,7 @@
   "trades_min_stats": 100,
   "taux_cash_annuel_pct": 2.5,
   "core_satellite": {
-    "actif": true,
+    "actif": false,
     "core_pct": 60,
     "core_ticker": "SPY",
     "suivi_depuis": "2026-12-28"

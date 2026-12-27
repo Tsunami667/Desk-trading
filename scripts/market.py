@@ -79,7 +79,7 @@ def preload(tickers: list[str], chunk: int = 50, tries: int = 3, budget_s: float
                 time.sleep(1)
             part = todo[i:i + chunk]
             try:
-                d = yf.download(part, period=period, auto_adjust=False, group_by="ticker", threads=4, progress=False, timeout=15)
+                d = yf.download(part, period=period, auto_adjust=False, actions=True, group_by="ticker", threads=4, progress=False, timeout=15)
             except Exception as e:  # réseau ou blocage : le lot sera redemandé
                 FETCH_ERRORS.append(f"{type(e).__name__}: {e}"[:200])
                 limited |= "RateLimit" in type(e).__name__
@@ -96,6 +96,8 @@ def preload(tickers: list[str], chunk: int = 50, tries: int = 3, budget_s: float
                 df = d[t][COLS].dropna()
                 if not df.empty:
                     _BATCH[t] = _batch_entry(t, df)
+                    ratio = d[t]["Stock Splits"] if "Stock Splits" in d[t] else pd.Series(dtype=float)
+                    _BATCH[t]["splits"] = ratio[ratio > 0]
         todo = [t for t in todo if t not in _BATCH]
         wait = 30 if limited else max(5, wait * 2)
     return todo

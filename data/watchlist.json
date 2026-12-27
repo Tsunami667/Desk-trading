@@ -1,43 +1,62 @@
 {
+  "univers": {"nom": "PEA-PME, Euronext Paris et Euronext Growth Paris", "releve": "2026-12-27", "source": "https://radarpeapme.fr/", "controle": "https://live.euronext.com/fr/product/indices/FR0012246023-XPAR", "note": "Eligibilité relevée par un tiers ; l'Etat ne publie pas de liste. A vérifier auprès de l'émetteur ou du courtier avant tout achat dans un PEA-PME."},
   "indices": ["SPY", "QQQ", "IWM", "^VIX", "^TNX", "^FCHI", "^STOXX50E", "EURUSD=X"],
   "groupes": {
-    "CAC 40": [
-      "AC.PA", "ACA.PA", "AI.PA", "AIR.PA", "BN.PA", "BNP.PA", "BVI.PA", "CA.PA", "CAP.PA", "CS.PA",
-      "DG.PA", "DSY.PA", "EL.PA", "EN.PA", "ENGI.PA", "ENX.PA", "ERF.PA", "FGR.PA", "GLE.PA", "HO.PA",
-      "KER.PA", "LR.PA", "MC.PA", "ML.PA", "OR.PA", "ORA.PA", "PUB.PA", "RI.PA", "RMS.PA", "RNO.PA",
-      "SAF.PA", "SAN.PA", "SGO.PA", "STLAP.PA", "STMPA.PA", "SU.PA", "TTE.PA", "URW.PA", "VIE.PA", "MT.AS"
+    "Euronext Paris": [
+      "74SW.PA", "AAA.PA", "AB.PA", "ABCA.PA", "ABEO.PA", "ABLD.PA", "ABNX.PA", "ABVX.PA", "ADOC.PA", "AELIS.PA",
+      "AKW.PA", "ANTIN.PA", "ARAMI.PA", "AREIT.PA", "ARTE.PA", "ARTO.PA", "ARVEN.PA", "ASY.PA", "ATEME.PA", "ATLD.PA",
+      "ATO.PA", "AUB.PA", "AUGR.PA", "AURE.PA", "AVT.PA", "BASS.PA", "BEN.PA", "BIG.PA", "BLC.PA", "BOI.PA",
+      "BON.PA", "BSD.PA", "BUI.PA", "BUR.PA", "CAF.PA", "CAT31.PA", "CBOT.PA", "CCN.PA", "CDA.PA", "CEN.PA",
+      "CHSR.PA", "CIV.PA", "CLARI.PA", "CMO.PA", "CNDF.PA", "CO.PA", "COFA.PA", "COH.PA", "COUR.PA", "CRAP.PA",
+      "CRAV.PA", "CRBP2.PA", "CRI.PA", "CRLA.PA", "CRLO.PA", "CROS.PA", "CRSU.PA", "CRTO.PA", "CVX.PA", "DBG.PA",
+      "DBV.PA", "DEEZR.PA", "DKUPL.PA", "DPAM.PA", "DPT.PA", "EAPI.PA", "EEM.PA", "EGR.PA", "EKI.PA", "ELEC.PA",
+      "ELIOR.PA", "EMEIS.PA", "EOS.PA", "EQS.PA", "ERA.PA", "ETL.PA", "EXA.PA", "EXE.PA", "EXENS.PA", "EXPL.PA",
+      "FCMC.PA", "FDE.PA", "FGA.PA", "FII.PA", "FINM.PA", "FMONC.PA", "FNAC.PA", "FPG.PA", "FRVIA.PA", "FSDV.PA",
+      "GAM.PA", "GBT.PA", "GDS.PA", "GEA.PA", "GJAJ.PA", "GLO.PA", "GNFT.PA", "GPE.PA", "GRVO.PA", "GUI.PA",
+      "HCO.PA", "HDF.PA", "HDP.PA", "IDIP.PA", "IDL.PA", "INF.PA", "IPH.PA", "IPS.PA", "ITXT.PA", "IVA.PA",
+      "JBOG.PA", "JCQ.PA", "KOF.PA", "LACR.PA", "LAT.PA", "LBIRD.PA", "LEBL.PA", "LIN.PA", "LNA.PA", "LOCAL.PA",
+      "LOUP.PA", "LPE.PA", "LSS.PA", "LTA.PA", "MAAT.PA", "MALT.PA", "MAU.PA", "MBWS.PA", "MDM.PA", "MEDCL.PA",
+      "MEMS.PA", "MHM.PA", "MMT.PA", "MRN.PA", "MTU.PA", "NACON.PA", "NAE.PA", "NANO.PA", "NR21.PA", "NRG.PA",
+      "NRO.PA", "NXI.PA", "OLG.PA", "OPM.PA", "OREGE.PA", "ORIA.PA", "OSE.PA", "OVH.PA", "PAR.PA", "PARRO.PA",
+      "PEUG.PA", "PIG.PA", "PLNW.PA", "POMRY.PA", "POXEL.PA", "PRC.PA", "PROAC.PA", "QDT.PA", "RBO.PA", "RBT.PA",
+      "RCO.PA", "S30.PA", "SABE.PA", "SAMS.PA", "SAVE.PA", "SBT.PA", "SCHP.PA", "SDG.PA", "SFCA.PA", "SFPI.PA",
+      "SIGHT.PA", "SLCO.PA", "SMCP.PA", "SOI.PA", "SPEL.PA", "SRP.PA", "STF.PA", "SWP.PA", "TBSO.PA", "TFF.PA",
+      "TFI.PA", "THEP.PA", "TNG.PA", "UBI.PA", "VAC.PA", "VANTI.PA", "VCT.PA", "VETO.PA", "VIL.PA", "VIRI.PA",
+      "VIRP.PA", "VLA.PA", "VLTSA.PA", "VMX.PA", "VU.PA", "WAGA.PA", "WAVE.PA", "WLN.PA"
     ],
-    "SBF 120 hors CAC 40": [
-      "AF.PA", "ALO.PA", "AMUN.PA", "BIM.PA", "DIM.PA", "EDEN.PA", "GET.PA", "GFC.PA", "GTT.PA", "IPN.PA",
-      "LI.PA", "NEX.PA", "RXL.PA", "SCR.PA", "SOI.PA", "SPIE.PA", "SW.PA", "TEP.PA", "VK.PA"
-    ],
-    "Allemagne": [
-      "ADS.DE", "ALV.DE", "BAS.DE", "BAYN.DE", "BMW.DE", "CBK.DE", "DB1.DE", "DBK.DE", "DHL.DE", "DTE.DE",
-      "ENR.DE", "EOAN.DE", "IFX.DE", "MBG.DE", "MUV2.DE", "RHM.DE", "RWE.DE", "SAP.DE", "SIE.DE", "VOW3.DE"
-    ],
-    "Pays-Bas": [
-      "ABN.AS", "AD.AS", "ADYEN.AS", "ASM.AS", "ASML.AS", "BESI.AS", "HEIA.AS", "INGA.AS", "PRX.AS", "WKL.AS"
-    ],
-    "US tech": [
-      "AAPL", "MSFT", "NVDA", "AVGO", "AMD", "ORCL", "CRM", "ADBE", "NOW", "INTU",
-      "CSCO", "QCOM", "TXN", "AMAT", "LRCX", "MU", "KLAC", "PANW", "CRWD", "PLTR",
-      "ANET", "INTC", "MRVL", "DELL", "STX", "WDC", "APP", "ADI", "IBM", "APH",
-      "SNPS", "FTNT"
-    ],
-    "US large caps": [
-      "GOOGL", "AMZN", "META", "TSLA", "NFLX", "JPM", "V", "MA", "BAC", "GS",
-      "LLY", "UNH", "JNJ", "ABBV", "MRK", "WMT", "COST", "PG", "KO", "HD",
-      "MCD", "XOM", "CVX", "CAT", "GE", "BA", "HON", "GEV", "BRK-B", "TMO",
-      "PEP", "UBER", "C", "AMGN", "MS", "VZ", "BKNG", "WFC", "LIN", "PM",
-      "ETN", "GILD", "TJX", "CEG", "NEE", "ISRG", "RTX", "TMUS", "AXP", "ABT",
-      "COP", "NKE", "DIS", "BLK"
+    "Euronext Growth Paris": [
+      "AL2SI.PA", "ALADO.PA", "ALAFY.PA", "ALAGO.PA", "ALAGP.PA", "ALAGR.PA", "ALAIR.PA", "ALALO.PA", "ALAQU.PA", "ALATA.PA",
+      "ALATI.PA", "ALAUD.PA", "ALAVI.PA", "ALBFR.PA", "ALBI.PA", "ALBIO.PA", "ALBIZ.PA", "ALBKK.PA", "ALBLD.PA", "ALBLU.PA",
+      "ALBOA.PA", "ALBON.PA", "ALBOO.PA", "ALBOU.PA", "ALBPK.PA", "ALBPS.PA", "ALCAF.PA", "ALCAT.PA", "ALCBI.PA", "ALCBX.PA",
+      "ALCGM.PA", "ALCIS.PA", "ALCJ.PA", "ALCLA.PA", "ALCLS.PA", "ALCOF.PA", "ALCOG.PA", "ALCOX.PA", "ALCPA.PA", "ALCPB.PA",
+      "ALCRB.PA", "ALCUR.PA", "ALCWE.PA", "ALDAR.PA", "ALDAT.PA", "ALDBL.PA", "ALDBT.PA", "ALDEL.PA", "ALDEV.PA", "ALDLS.PA",
+      "ALDLT.PA", "ALDMS.PA", "ALDNE.PA", "ALDNX.PA", "ALDOL.PA", "ALDRV.PA", "ALDUB.PA", "ALDUX.PA", "ALDVI.PA", "ALECO.PA",
+      "ALECP.PA", "ALECR.PA", "ALEFA.PA", "ALEMG.PA", "ALEMV.PA", "ALENO.PA", "ALENT.PA", "ALEO2.PA", "ALERO.PA", "ALERS.PA",
+      "ALESA.PA", "ALESE.PA", "ALEUA.PA", "ALEUP.PA", "ALEXA.PA", "ALEXP.PA", "ALFER.PA", "ALFLE.PA", "ALFLO.PA", "ALFOR.PA",
+      "ALFPC.PA", "ALFRE.PA", "ALFUM.PA", "ALGAE.PA", "ALGEC.PA", "ALGEN.PA", "ALGEV.PA", "ALGID.PA", "ALGIL.PA", "ALGIR.PA",
+      "ALGLD.PA", "ALGRO.PA", "ALGTR.PA", "ALHAF.PA", "ALHEX.PA", "ALHF.PA", "ALHG.PA", "ALHGR.PA", "ALHIT.PA", "ALHOP.PA",
+      "ALHPI.PA", "ALHRG.PA", "ALHRS.PA", "ALHUN.PA", "ALHYP.PA", "ALI2S.PA", "ALIBR.PA", "ALICA.PA", "ALIEV.PA", "ALIKO.PA",
+      "ALIMO.PA", "ALIMP.PA", "ALIMR.PA", "ALINN.PA", "ALINS.PA", "ALINT.PA", "ALITL.PA", "ALJXR.PA", "ALKAL.PA", "ALKEY.PA",
+      "ALKKO.PA", "ALKLA.PA", "ALKLH.PA", "ALKLK.PA", "ALLAN.PA", "ALLDL.PA", "ALLEX.PA", "ALLGO.PA", "ALLHB.PA", "ALLIX.PA",
+      "ALLOG.PA", "ALLPL.PA", "ALLSF.PA", "ALMAR.PA", "ALMAS.PA", "ALMCE.PA", "ALMDG.PA", "ALMDT.PA", "ALMER.PA", "ALMET.PA",
+      "ALMGI.PA", "ALMIB.PA", "ALMIN.PA", "ALMKT.PA", "ALMLB.PA", "ALMOU.PA", "ALMRB.PA", "ALMUN.PA", "ALNEV.PA", "ALNFL.PA",
+      "ALNLF.PA", "ALNMG.PA", "ALNMR.PA", "ALNN6.PA", "ALNOV.PA", "ALNRG.PA", "ALNSC.PA", "ALNSE.PA", "ALNTG.PA", "ALNXT.PA",
+      "ALODC.PA", "ALODY.PA", "ALOKW.PA", "ALOPM.PA", "ALORA.PA", "ALORD.PA", "ALPAS.PA", "ALPAT.PA", "ALPAU.PA", "ALPDX.PA",
+      "ALPER.PA", "ALPG.PA", "ALPJT.PA", "ALPM.PA", "ALPRE.PA", "ALPRG.PA", "ALPRI.PA", "ALPUL.PA", "ALPVL.PA", "ALPWG.PA",
+      "ALQGC.PA", "ALQWA.PA", "ALREE.PA", "ALRGR.PA", "ALRIB.PA", "ALRIS.PA", "ALROC.PA", "ALSAF.PA", "ALSAS.PA", "ALSEC.PA",
+      "ALSEM.PA", "ALSEN.PA", "ALSGD.PA", "ALSMA.PA", "ALSOG.PA", "ALSPT.PA", "ALSPW.PA", "ALSRS.PA", "ALSTI.PA", "ALSTW.PA",
+      "ALTAI.PA", "ALTAO.PA", "ALTD.PA", "ALTHE.PA", "ALTHO.PA", "ALTHX.PA", "ALTOO.PA", "ALTOU.PA", "ALTPC.PA", "ALTRA.PA",
+      "ALTRI.PA", "ALTUV.PA", "ALTXC.PA", "ALU10.PA", "ALUCI.PA", "ALUNI.PA", "ALUPG.PA", "ALUVI.PA", "ALVAL.PA", "ALVAP.PA",
+      "ALVAZ.PA", "ALVDM.PA", "ALVGO.PA", "ALVIA.PA", "ALVIN.PA", "ALVIO.PA", "ALVU.PA", "ALWEC.PA", "ALWF.PA", "ALWIT.PA",
+      "ALWTR.PA", "ALXIL.PA", "LHYFE.PA"
     ]
   },
   "filtre": {
     "template_min": 6,
-    "liquidite_min_millions": 10,
+    "liquidite_min_millions": 0.15,
     "top_min": 5,
     "top_max": 8,
-    "score_min_au_dela_du_top_min": 70
+    "score_min_au_dela_du_top_min": 70,
+    "prix_min": 2.0
   }
 }

@@ -60,7 +60,7 @@ def test_poche_active():
 
 def test_configuration_du_depot():
     c = risk.load_config()
-    assert c["capital"] == pytest.approx(c["capital_total"] * (1 - c["core_satellite"]["core_pct"] / 100))
+    assert c["capital"] == c["capital_total"] == 10000  # lab : tout le capital au desk, comme la référence large caps
     assert c["taux_cash_annuel_pct"] >= 0 and c["risque_max_par_trade_pct"] == 1.0 and c["ratio_rr_min"] == 2.0
 
 

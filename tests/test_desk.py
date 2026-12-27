@@ -307,7 +307,7 @@ F = {"template_min": 6, "liquidite_min_millions": 10, "top_min": 2, "top_max": 3
 def test_entonnoir():
     top, rows = scan.rank([row("A", rs=30), row("B", rs=20), row("C", 6, rs=1, mom=10), row("D", 5), row("E", vol=1e4)], F)
     assert [m["ticker"] for m in top] == ["A", "B"]  # C éligible, mais sous 70 au-delà du top_min
-    assert {m["ticker"]: m["exclu"] for m in rows} == {"A": None, "B": None, "C": None, "D": "template", "E": "liquidité"}
+    assert {m["ticker"]: m["exclu"] for m in rows} == {"A": None, "B": None, "C": None, "D": "template", "E": "liquidité (volume)"}
     assert top[0]["score"] == 40 + 25 + 7.5 + 10
 
 
@@ -316,6 +316,12 @@ def test_entonnoir_historique_court():
             template_tendance={"score": None, "criteres": {}})
     top, rows = scan.rank([m], F)
     assert top == [] and rows[0]["exclu"] == "historique" and rows[0]["score"] is None
+
+
+def test_introduction_recente_ne_plante_pas_le_scan():
+    m = row("N", momentum={"classement_watchlist": None}, rs_mansfield=None, mm50=None, mm20=None, atr14=None,
+            template_tendance={"score": None, "criteres": {}})
+    assert scan.rank([m], F)[1][0]["exclu"] == "historique"
 
 
 def test_fraicheur_du_scan():
@@ -774,8 +780,8 @@ def test_stats_sans_perte():
 def test_watchlist_propre():
     w = market.watchlist()
     flat = [t for g in w["groupes"].values() for t in g]
-    assert 150 <= len(flat) <= 180 and len(flat) == len(set(flat))
-    assert costs.ttf_tickers() <= set(flat) and not {"ERF.PA", "ENX.PA", "AIR.PA"} & costs.ttf_tickers()
+    assert len(flat) >= 400 and len(flat) == len(set(flat)) and all(t.endswith(".PA") for t in flat)
+    assert len(costs.ttf_tickers() & set(flat)) >= 30 and not {"ERF.PA", "ENX.PA", "AIR.PA"} & costs.ttf_tickers()
 
 
 @pytest.fixture

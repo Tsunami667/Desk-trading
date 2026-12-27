@@ -42,9 +42,18 @@ def setup(m: dict) -> str:
         return "cassure"
     if (c["atr_comprime"] or c["bollinger_squeeze"]) and price >= 0.90 * m["plus_haut_52s"]:
         return "base serrée"
-    if any(abs(price - m[k]) <= m["atr14"] for k in ("mm20", "mm50")):
+    if m["atr14"] and any(m[k] and abs(price - m[k]) <= m["atr14"] for k in ("mm20", "mm50")):  # None si coté depuis peu
         return "sur moyenne"
     return "tendance"
+
+
+def illiquid(cloture: float, volume_moyen: float, f: dict, age: int = 0) -> str | None:
+    """Filtre de liquidité, commun au scan et au backtest : motif du rejet, ou None si le titre est retenu."""
+    if age > 7:
+        return "suspendu"
+    if cloture <= f.get("prix_min", 0):
+        return "cours"
+    return "volume" if not cloture * (volume_moyen or 0) >= f["liquidite_min_millions"] * 1e6 else None
 
 
 def exclusion(m: dict, f: dict) -> str | None:
@@ -55,9 +64,7 @@ def exclusion(m: dict, f: dict) -> str | None:
         return "template"
     if not t["criteres"]["prix_sup_mm200"]:
         return "sous MM200"
-    if m["cloture"] * (m["volume_moyen_20j"] or 0) / (100 if m["devise"] == "GBp" else 1) < f["liquidite_min_millions"] * 1e6:
-        return "liquidité"
-    return None
+    return f"liquidité ({m['filtre_liquidite']})" if m["filtre_liquidite"] else None
 
 
 def score(m: dict, rs_rank: float, mom_rank: float) -> float:
@@ -73,6 +80,7 @@ def rank(rows: list[dict], f: dict) -> tuple[list[dict], list[dict]]:
     cs = {m["ticker"]: m["momentum"]["classement_watchlist"] for m in rows}
     for m in rows:
         t = m["ticker"]
+        m["filtre_liquidite"] = illiquid(m["cloture"] / (100 if m["devise"] == "GBp" else 1), m["volume_moyen_20j"], f, m.get("age_jours") or 0)
         m["exclu"] = exclusion(m, f)
         complete = m["template_tendance"]["score"] is not None and cs[t] is not None
         m["score"] = score(m, rs[t], cs[t]["score"] / 100) if complete else None
@@ -221,6 +229,10 @@ def render(reg: dict, top: list[dict], rows: list[dict], funds: dict, positions:
         f"SPY {b(reg['SPY'])} · QQQ {b(reg['QQQ'])} · IWM {b(c['IWM'])} · VIX {reg['VIX']['niveau']}  ",
         f"CAC 40 {b(c['^FCHI'])} · Euro Stoxx 50 {b(c['^STOXX50E'])} · 10 ans US {c['^TNX']['cloture'] if c['^TNX'] else 'N/A'} %\n",
     ]
+    why = [m.get("filtre_liquidite") for m in rows]
+    out += [f"**Filtre de liquidité** (au moins {f['liquidite_min_millions'] * 1e3:g} k€ échangés par jour en moyenne sur 20 séances, "
+            f"cours > {f.get('prix_min', 0):g} €) : **{why.count(None)} titres retenus, {len(why) - why.count(None)} écartés** "
+            f"(volume : {why.count('volume')}, cours : {why.count('cours')}, sans cours depuis 7 jours : {why.count('suspendu')}).\n"]
     out += [f"## Top {len(top)} sur {len(rows)} titres scannés ({ok} éligibles)\n"]
     if top:
         head = ["Ticker", "Secteur", "Score", "Score Fonda", "Valo (Fwd P/E)", "PEG", "CA / BPA YoY %",
@@ -255,8 +267,8 @@ def render(reg: dict, top: list[dict], rows: list[dict], funds: dict, positions:
     if errors:
         out += [f"**Sans données ({len(errors)})** : " + ", ".join(errors) + "\n"]
     out += [FULL + "\n",
-            f"Exclusions : template < {f['template_min']}/8, prix sous MM200, moins de {f['liquidite_min_millions']} M "
-            "échangés par jour, historique < 252 séances.\n",
+            f"Exclusions : template < {f['template_min']}/8, prix sous MM200, filtre de liquidité, "
+            "historique < 252 séances.\n",
             _t(["Ticker", "Clôture", "5j %", "Tpl", "RS", "Mom", "RSI", "ATR5/20", "Vol", "Setup", "Score", "Exclu"],
                [[m["ticker"], round(m["cloture"], 2), m["var_5j_pct"], m["template_tendance"]["score"], m["rs_mansfield"],
                  (m["momentum"]["classement_watchlist"] or {}).get("rang"), round(m["rsi14"]) if m["rsi14"] is not None else None,

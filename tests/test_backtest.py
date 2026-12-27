@@ -254,3 +254,39 @@ def test_paliers_de_drawdown_dans_le_backtest():
     assert half["paliers"]["REDUIT"] > 0
     stop = go(d, s, CFG | {"drawdown_control": dd["drawdown_control"] | {"observation_pct": 0.6}})
     assert not stop["ouverts"] and stop["ignores"]["mode observation (drawdown)"] == 1
+
+
+# --- Laboratoire PEA-PME
+
+SEUILS = {"template_min": 6, "liquidite_min_millions": 0.15, "prix_min": 2.0}
+
+
+@pytest.mark.parametrize("cours,volume,age,motif", [
+    (10, 15_000, 0, None), (10, 14_999, 0, "volume"), (2.0, 1e6, 0, "cours"), (2.01, 1e6, 0, None),
+    (10, None, 0, "volume"), (10, float("nan"), 0, "volume"), (10, 1e6, 30, "suspendu")])
+def test_filtre_de_liquidite(cours, volume, age, motif):
+    assert bt.scan.illiquid(cours, volume, SEUILS, age) == motif
+
+
+def test_cours_reel_avant_un_regroupement():
+    i = pd.bdate_range("2026-01-05", periods=4)
+    close, splits = pd.Series([10.0, 10, 12, 12], index=i), pd.Series([0.01], index=i[2:3])  # 1 pour 100
+    assert bt.unadjusted(close, splits).tolist() == pytest.approx([0.1, 0.1, 12, 12])
+    assert bt.unadjusted(close, pd.Series([2.0], index=i[2:3])).tolist() == [20, 20, 12, 12]
+    assert close.tolist() == [10, 10, 12, 12]
+
+
+def test_un_penny_stock_regroupe_ensuite_reste_exclu():
+    df = walk(600)
+    late = pd.Series([0.001], index=[df.index[-1] + pd.Timedelta(days=1)])
+    ok = lambda s: bt.tradable(bt.features(df, df["Close"], s), SEUILS).iloc[30:]
+    assert ok(late[:0]).all() and not ok(late).any()
+
+
+def test_secteurs_et_ecart():
+    t = lambda s, r: {"secteur": s, "pnl_net": r * 100.0, "r_net": float(r)}
+    x = bt.by_sector([t("A", 3), t("A", -1), t("B", -1), t(None, 5)])
+    assert [(k["secteur"], k["trades"], k["win"], k["pnl"]) for k in x] == [("N/A", 1, 100, 500), ("A", 2, 50, 200), ("B", 1, 0, -100)]
+    assert x[1]["r"] == 1 and x[1]["ic"] is None
+    low, high = bt.gap_ci([-1.0] * 30, [1.0] * 30)
+    assert low == high == -2
