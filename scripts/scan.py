@@ -146,6 +146,18 @@ def fonda_cells(fd: dict) -> list:
             fd.get("free_cash_flow")]
 
 
+def tier_line(t: dict, config: dict) -> str:
+    if not t["controle_actif"]:
+        return "**Palier de risque** : contrôle du drawdown désactivé.\n"
+    risk = t["risque_max_par_trade_pct"]
+    end = {"NOMINAL": "", "REDUIT": " Risque par trade réduit tant que le drawdown n'est pas repassé sous "
+           f"{config['drawdown_control']['reduit_pct']:g} %.",
+           "OBSERVATION": " **Nouvelles entrées bloquées** jusqu'à ta revue (`reinitialise_le` dans data/portfolio.json)."}[t["palier"]]
+    return (f"**Palier de risque : {t['palier']}** · drawdown de la poche active {t['drawdown_pct']:g} % (max {t['drawdown_max_pct']:g} %) · "
+            f"risque max par trade {risk:g} %, soit {config['capital'] * risk / 100:g} € · heat max {config['heat_max_pct']:g} %.{end}"
+            + (f" Cours introuvables, estimés au prix de revient : {', '.join(t['cours_manquants'])}." if t.get("cours_manquants") else "") + "\n")
+
+
 def positions_section(rows: list[dict], checked: dict, today: str) -> str:
     """Trades soldés par ce scan ou depuis 7 jours, puis positions ouvertes avec leur distance au stop et à l'objectif."""
     out = ["## Positions & Alertes SL/TP (simulées)\n"]
@@ -288,8 +300,13 @@ def run(alert_dir=None) -> str:
               "fx": market.quote_time("EURUSD=X"), "demandes": len(tickers), "duree_s": round(time.monotonic() - start),
               "resultats_jours": risk_engine.load_config()["resultats_alerte_jours"]}
     section = positions_section(journal.read(), checked, stamps["releve"][:10])
-    perf = stats.render(stats.summary(journal.read(), risk_engine.load_config()))
-    text = render(reg, top, rows, funds, section, perf, errors, stamps, f)
+    held, config = journal.read(), risk_engine.load_config()
+    perf = stats.render(stats.summary(held, config, stats.live(held, config)))
+    try:
+        tier = tier_line(risk_engine.current_tier(held, config), config)
+    except Exception as e:
+        tier = f"**Palier de risque : INCONNU** ({type(e).__name__}: {e}). Aucune entrée tant que le drawdown n'est pas calculable.\n"
+    text = render(reg, top, rows, funds, tier + "\n" + section, perf, errors, stamps, f)
     tmp = OUT.with_suffix(".tmp")
     tmp.write_text(text, encoding="utf-8")
     tmp.replace(OUT)

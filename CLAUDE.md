@@ -8,7 +8,7 @@ Tu es le chef de desk. Tu coordonnes quatre sous-agents et tu prépares la déci
 |---|---|
 | `data/watchlist.json` | Indices, groupes de tickers (symboles Yahoo : `AAPL`, `MC.PA`) et réglages du filtre |
 | `data/last_scan.md` | Dernier scan : Top détaillé, puis tableau complet |
-| `data/portfolio.json` | Capital, devise, seuils de risque, `frais` estimés, `gestion` (breakeven, trailing) |
+| `data/portfolio.json` | Capital total, devise, seuils de risque, `core_satellite`, `drawdown_control`, `taux_cash_annuel_pct`, `frais` estimés, `gestion` (breakeven, trailing) |
 | `data/ttf.json` | Titres soumis à la taxe sur les transactions financières (BOFiP), à revoir chaque année fin décembre |
 | `data/journal.csv` | Journal de trades, source unique des positions ouvertes |
 | `data/prices/` | Cache de cours, non versionné |
@@ -17,6 +17,7 @@ Tu es le chef de desk. Tu coordonnes quatre sous-agents et tu prépares la déci
 | `scripts/indicators.py` | Tendance, force relative, momentum, compression, flux |
 | `scripts/fundamentals.py` | Score Quality sur 100, valorisation, date de résultats |
 | `scripts/risk_engine.py` | `plan` (verdict et taille), `heat`, `secteurs`, `perf` |
+| `scripts/portfolio.py` | Poches Core et Satellite, cash rémunéré, Sharpe, Sortino, alpha, bêta, exposition |
 | `scripts/plot_chart.py` | Graphique 12 mois d'un plan, dans `charts/` (non versionné) |
 | `scripts/check_exits.py` | Exécution simulée des stops et objectifs, lancée par chaque scan |
 | `scripts/alerts.py` | Nouveautés du scan du soir, envoyées par Issue GitHub |
@@ -24,7 +25,7 @@ Tu es le chef de desk. Tu coordonnes quatre sous-agents et tu prépares la déci
 | `scripts/costs.py` | Courtage, change et TTF estimés |
 | `scripts/backtest.py` | Backtest 3 ans de la règle de cassure, rapport dans `data/backtest_report.md` (à lancer seulement sur demande) |
 | `data/sectors.json` | Secteurs Yahoo utilisés par le backtest |
-| `scripts/stats.py` | Performance cumulée, brute et nette de frais, EUR et USD |
+| `scripts/stats.py` | Performance cumulée, brute et nette de frais, EUR et USD ; vue portefeuille Core + Satellite ; décompte des bilans de clôture |
 
 Installation : `pip install -r requirements.txt`. Tests : `python3 -m pytest -q`, à lancer après toute modification de `scripts/`.
 
@@ -43,7 +44,7 @@ Installation : `pip install -r requirements.txt`. Tests : `python3 -m pytest -q`
 2. **En parallèle, dans un même message** : `quant-scanner` en mode brief avec la liste du Top, et `macro-researcher` sur le contexte de marché, l'agenda de la semaine, le Top et les positions ouvertes.
 3. Section « Positions & Alertes SL/TP » d'abord : trades clôturés automatiquement (statut, PnL, R), positions proches du stop ou de l'objectif, lignes « À VÉRIFIER », puis résultats à venir, heat et paires corrélées. Si le scan a modifié `data/journal.csv`, committe et pousse-le. Pour chaque trade clôturé sans leçon, propose un post-mortem.
 4. Retiens au plus 3 candidats dans le Top, et soumets chaque plan à `risk-manager`. Zéro candidat est un résultat normal.
-5. Présente : source et horodatage, régime, positions, performance cumulée (déjà dans la sortie du scan), tableau du Top (avec les colonnes `Score Fonda`, `Valo (Fwd P/E)` et `Résultats`), corrélations et limites par secteur, un Trade Ticket par candidat, puis l'agenda vérifié. Les tailles sont calculées séparément : si le trader valide plusieurs trades, recontrôle les suivants après chaque enregistrement.
+5. Présente : source et horodatage, palier de risque, régime, positions, performance cumulée (déjà dans la sortie du scan), tableau du Top (avec les colonnes `Score Fonda`, `Valo (Fwd P/E)` et `Résultats`), corrélations et limites par secteur, un Trade Ticket par candidat, puis l'agenda vérifié. Les tailles sont calculées séparément : si le trader valide plusieurs trades, recontrôle les suivants après chaque enregistrement.
 
 ### Après la décision
 
@@ -105,6 +106,9 @@ Une page au maximum. Chaque chiffre vient d'un script ou d'une source citée.
 15. **Économie de tokens.** N'ouvre jamais `data/last_scan.md` en entier, ne lance pas `indicators.py` ou `fundamentals.py` sur la watchlist, et ne relance pas un script dont tu as déjà la sortie. Pour un titre hors Top : `grep '^|TICKER|' data/last_scan.md`.
 16. **Le score de scan n'est pas un signal.** Il trie les titres à regarder. Ses pondérations, comme celles du Score Fonda, sont conventionnelles et n'ont pas été backtestées une par une. Le backtest (`data/backtest_report.md`) teste la règle de cassure complète et ne démontre pas d'avantage : ne le cite jamais comme une preuve que la stratégie gagne, et rappelle le biais du survivant.
 17. **Contrôle graphique.** Il est réservé aux plans soumis au `risk-manager`, qui génère et lit l'image lui-même. N'ouvre pas l'image une seconde fois et n'en génère pas pour le reste du Top. Tout ticket porte la ligne « Lecture graphique ». Elle peut durcir un verdict, jamais l'adoucir, et ses prix viennent des scripts.
+18. **Core-Satellite.** `capital` est le capital total (10 000 €). Le desk ne travaille que sur la poche active (40 %, soit 4 000 €) : tailles, risque de 1 %, heat et plafonds se calculent sur elle. Le Core (60 % en SPY) est un suivi simulé en achat conservé : aucun ordre, aucune ligne au journal.
+19. **Paliers de drawdown.** Sous 5 % : risque nominal. À partir de 5 % : risque par trade divisé par 2 (c'est aussi le cas entre 8 et 10 %). À partir de 10 % : mode OBSERVATION, toute nouvelle entrée est en VETO, même si la valeur remonte. Seul le trader lève ce mode, après revue, en te demandant d'inscrire la date dans `drawdown_control.reinitialise_le`. Ne le propose pas pour faire passer un trade.
+20. **Bilan de clôture.** Tout trade clos porte `respect_plan` et `cause_sortie_categorie`. S'il en manque, demande-les au trader ; ne les devine pas.
 
 ## Scan automatique
 
@@ -129,5 +133,8 @@ Un scan incomplet (moins de 80 % des titres) échoue sans écraser le précéden
 - Frais : `pnl` et `r_multiple` sont bruts, `pnl_net` retire les frais estimés (`frais`). Courtage à chaque ordre, change à chaque conversion d'un titre hors EUR, TTF à l'achat des titres de `data/ttf.json`. La taille et le plafond de 1 % sont calculés hors frais.
 - Breakeven : au contact de +1 R (`breakeven_r`), le stop simulé passe au prix d'entrée à partir de la séance suivante. Une sortie à ce niveau vaut 0 R brut, donc une petite perte nette. Un stop déjà plus haut n'est jamais redescendu.
 - Trailing : la clôture sous MM20 ou MM50 est un signal, rien n'est soldé. Le trader décide.
+- Drawdown des paliers : valeur de la poche active aux clôtures, latent et frais compris, hors intérêts du cash, depuis son plus haut.
+- Cash : intérêts simples au prorata des jours sur la part non investie de la poche active, indicatifs. Ils n'augmentent ni les tailles ni le PnL du journal.
+- Sharpe, Sortino, alpha et bêta : rendements hebdomadaires en euros, cash compris, taux sans risque = `taux_cash_annuel_pct`. N/A sous 20 trades clos ou 26 semaines. SPY et Core hors dividendes, ce qui avantage légèrement le desk.
 - `capital` n'est pas mis à jour par les trades : le trader l'actualise.
 - Données Yahoo : gratuites, parfois retardées ou fausses. Vérifier le prix chez le broker avant d'exécuter.

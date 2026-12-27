@@ -18,6 +18,20 @@
   "correlation_veto": 0.85,
   "resultats_alerte_jours": 10,
   "trades_min_stats": 100,
+  "taux_cash_annuel_pct": 2.5,
+  "core_satellite": {
+    "actif": true,
+    "core_pct": 60,
+    "core_ticker": "SPY",
+    "suivi_depuis": "2026-12-28"
+  },
+  "drawdown_control": {
+    "actif": true,
+    "reduit_pct": 5.0,
+    "reduit_facteur": 0.5,
+    "observation_pct": 10.0,
+    "reinitialise_le": null
+  },
   "frais": {
     "actif": true,
     "courtage_pct": 0.1,

@@ -197,9 +197,9 @@ def test_intervalle_de_confiance():
 def test_rapport_meme_sans_trade():
     r = go(world(A=[(130, 131, 129, 130)]), [sig("A")])
     bench = {k: r["equity"] for k in ("SPY", "SPY dividendes", "CAC 40", "watchlist")}
-    meta = dict(releve="x", debut="2026-01-05", fin="2026-01-12", titres=1, demandes=1, capital=10000, signaux=1, sans_dates=[])
+    meta = dict(releve="x", debut="2026-01-05", fin="2026-01-12", titres=1, demandes=1, capital=10000, capital_total=10000, signaux=1, sans_dates=[])
     s = bt.stats(r, CFG)
-    text = bt.render(meta, r, s, bt.yearly(r, bench, 10000), bench, [("Référence", s)], CFG, (r, s))
+    text = bt.render(meta, r, s, bt.yearly(r, bench, 10000), bench, [("Référence", s)], CFG, (r, s, r, s), bt.overview(r, bench, r["equity"], CFG), [("x", 10000, s)])
     assert "Trop peu de trades" in text and "Biais du survivant" in text and not re.search(r"\bnan\b", text)
 
 
@@ -241,3 +241,16 @@ def test_publication_convertie_au_fuseau_de_la_place(monkeypatch):
     monkeypatch.setattr(bt.yf, "Ticker", lambda t: type("T", (), {"get_earnings_dates": lambda self, limit: pd.DataFrame(index=idx)})())
     assert bt.earnings_history("ASML.AS") == [date(2026, 4, 14), date(2026, 7, 14)]
     assert bt.earnings_history("DELL") == [date(2026, 4, 14), date(2026, 7, 13)]
+
+
+def test_paliers_de_drawdown_dans_le_backtest():
+    dd = CFG | {"drawdown_control": {"actif": True, "reduit_pct": 0.5, "reduit_facteur": 0.5, "observation_pct": 50}}
+    bars = dict(A=[(100, 101, 89, 95)], B=[FLAT, FLAT, FLAT])
+    d = world(**bars)
+    d["corr"] = {(a, b, x): 0.0 for a in "AB" for b in "AB" for x in D}
+    s = [sig("A"), sig("B") | {"jour": D[2]}]  # la perte de D1 agit sur l'entrée de D2
+    full, half = go(d, s), go(d, s, dd)
+    assert (full["investi"].iloc[-1], half["investi"].iloc[-1]) == (900, 400)  # 9 titres, puis 4 (4,5 arrondi)
+    assert half["paliers"]["REDUIT"] > 0
+    stop = go(d, s, CFG | {"drawdown_control": dd["drawdown_control"] | {"observation_pct": 0.6}})
+    assert not stop["ouverts"] and stop["ignores"]["mode observation (drawdown)"] == 1

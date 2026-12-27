@@ -13,7 +13,8 @@ connue de Yahoo. Sans date connue, le trade n'est pas bloqué, mais il est compt
 Priorité, si plusieurs signaux arrivent ensemble : meilleur score de scan, puis ordre alphabétique.
 Sorties : gap au-delà d'un niveau = Open ; stop et objectif dans la même bougie = le plus proche de l'Open
 (stop en cas d'égalité) ; breakeven actif dès la séance suivante. Slippage défavorable à chaque ordre.
-Taille sur 10 000 € fixes : gains non réinvestis, base réduite si les pertes entament le capital.
+Paliers de drawdown du desk, lus à la clôture de la veille ; en OBSERVATION, plus aucune entrée jusqu'à la fin.
+Taille sur le capital fixe de la poche active : gains non réinvestis, base réduite si les pertes entament le capital.
 """
 import argparse
 import csv
@@ -32,6 +33,7 @@ import yfinance as yf
 import costs
 import indicators as ind
 import market
+import portfolio
 import regime
 import risk_engine
 import scan
@@ -61,12 +63,12 @@ def next_known(dates: list[date] | None, day: date) -> date | None:
     return dates[i] if dates and i < len(dates) and (dates[i] - day).days <= TROU_JOURS else None
 
 
-def collect(tickers: list[str]) -> dict:
+def collect(tickers: list[str], core: list[str] = []) -> dict:
     """Cinq ans de cours (3 testés, 2 pour amorcer les indicateurs), gardés en cache pour la journée."""
-    cache = market.PRICES / f"backtest_v2_{date.today()}.pkl"
+    cache = market.PRICES / f"backtest_v2_{'_'.join(core)}_{date.today()}.pkl"
     if cache.exists():
         return pickle.loads(cache.read_bytes())
-    market.preload(tickers + ["SPY", "QQQ", "^VIX", "^FCHI", "EURUSD=X"], period="5y")
+    market.preload(tickers + ["SPY", "QQQ", "^VIX", "^FCHI", "EURUSD=X"] + core, period="5y")
     adj = yf.Ticker("SPY").history(period="5y", auto_adjust=True)["Close"]
     out = {"bars": {t: x["df"].set_axis(pd.DatetimeIndex(x["df"].index.date)) for t, x in market._BATCH.items()},
            "devise": {t: market.place(t)[3] for t in tickers}, "spy_dividendes": adj.set_axis(pd.DatetimeIndex(adj.index.date))}
@@ -195,7 +197,7 @@ def exit_on_bar(o: float, h: float, l: float, stop: float, target: float, stop_f
 
 def _reason(r: dict) -> str:
     text = " ; ".join(r["vetos"] + r["reserves"])
-    for key, label in (("R/R", "prix d'ouverture au-dessus du maximum (R/R net < 2)"), ("mauvais côté", "ouverture au-delà du stop ou de l'objectif"),
+    for key, label in (("OBSERVATION", "mode observation (drawdown)"), ("R/R", "prix d'ouverture au-dessus du maximum (R/R net < 2)"), ("mauvais côté", "ouverture au-delà du stop ou de l'objectif"),
                        ("trop serré", "ouverture trop près du stop (< 1,5 ATR)"), ("trop large", "ouverture trop loin du stop (> 3 ATR)"),
                        ("positions dans", "limite sectorielle"), ("sector", "limite sectorielle"), ("secteur", "limite sectorielle"),
                        ("corrélation", "corrélation ≥ 0,70 avec une position"), ("heat", "heat maximal atteint"),
@@ -211,6 +213,7 @@ def simulate(d: dict, sigs: list[dict], config: dict, sector: dict, start: pd.Ti
     be_r = g.get("breakeven_r", 1.0) if breakeven and g.get("breakeven_actif", True) else None
     orders, pos, closed, curve, invested = {}, [], [], {}, {}
     ignored, ambiguous, blocked = Counter(), Counter(), []
+    peak, worst, tier, tiers = base, 0.0, risk_engine.drawdown_tier(0.0, 0.0, config), Counter()
     realised = 0.0  # PnL net encaissé, frais d'entrée déduits dès l'achat
     for s in sigs:
         orders.setdefault(s["jour"], []).append(s)
@@ -228,7 +231,7 @@ def simulate(d: dict, sigs: list[dict], config: dict, sector: dict, start: pd.Ti
             corr = {p["ticker"]: correlation(d, t, p["ticker"], s["signal"]) for p in pos}
             r = risk_engine.evaluate(ticker=t, sens="long", entree=o, stop=stop, objectif=target, atr=s["atr"], fx=fx, devise=cur,
                                      config=config | {"capital": min(base, base + realised)}, positions=pos,
-                                     secteur=sector.get(t), correlations={k: v for k, v in corr.items() if v == v})
+                                     secteur=sector.get(t), correlations={k: v for k, v in corr.items() if v == v}, palier=tier)
             if r["verdict"] != "GO" or any(v != v for v in corr.values()):
                 ignored[_reason(r) or "corrélation incalculable"] += 1
                 continue
@@ -276,8 +279,13 @@ def simulate(d: dict, sigs: list[dict], config: dict, sector: dict, start: pd.Ti
         value = [p["quantite_restante"] * d["close"].at[day, p["ticker"]] * d["fx"][p["devise"]][day] for p in pos]
         cost = [p["quantite_restante"] * p["entree"] * p["fx"] for p in pos]
         curve[day], invested[day] = base + realised + sum(value) - sum(cost), sum(value)
+        tiers[tier["palier"]] += 1
+        peak = max(peak, curve[day])
+        now = (peak - curve[day]) / peak * 100
+        worst = max(worst, now)
+        tier = risk_engine.drawdown_tier(now, worst, config)
     equity = pd.Series(curve)
-    return {"trades": closed, "ouverts": pos, "equity": equity, "latent": float(equity.iloc[-1] - base - realised),
+    return {"trades": closed, "ouverts": pos, "equity": equity, "investi": pd.Series(invested), "paliers": tiers, "latent": float(equity.iloc[-1] - base - realised),
             "investi_pct": float((pd.Series(invested) / equity).mean() * 100), "ignores": ignored, "bloques": blocked, "ambigus": ambiguous}
 
 
@@ -366,11 +374,32 @@ def coverage(res: dict) -> list[tuple]:
 
 # --- Rapport
 
-def _n(x, digits=2, unit="", sign=False) -> str:
-    if x is None or x != x:
-        return "N/A"
-    x = 0.0 if round(x, digits) == 0 else x
-    return f"{x:{'+' if sign else ''},.{digits}f}".replace(",", " ").replace(".", ",") + unit
+_n = portfolio.num
+
+
+def overview(res: dict, bench: dict, core: pd.Series, config: dict) -> dict:
+    """Vue portefeuille, en ajoutant la veille du départ (tout en cash) à la courbe du backtest."""
+    first = bench["SPY"].index[0]
+    before = lambda s, x: pd.concat([pd.Series({first: float(x)}), s]) if s.index[0] > first else s
+    eq, inv = before(res["equity"], config["capital"]), before(res["investi"], 0)
+    on = lambda s: s.reindex(eq.index, method="ffill")
+    return portfolio.summarise(eq, inv, on(bench["SPY"]), on(core), config, len(res["trades"]))
+
+
+def portfolio_section(view: dict, steps: list[tuple], res: dict, config: dict) -> list[str]:
+    e, pc = lambda x: _n(x, 0, " €", True), lambda x: _n(x, 1, " %", True)
+    t, n = res["paliers"], sum(res["paliers"].values())
+    out = ["## Portefeuille" + (f" Core-Satellite {view['poches']}" if view.get("poches") else "") + "\n", portfolio.render(view),
+           "Core acheté au départ et conservé, sans rééquilibrage. SPY et Core hors dividendes, frais d'achat déduits. "
+           "Le taux du cash est supposé constant sur toute la période.\n",
+           "**Effet des changements, un par un** (trading seul, hors intérêts du cash) :\n",
+           "|Version|Capital actif|Trades|R moyen net|Résultat net|Drawdown max|", "|" + "---|" * 6]
+    out += [f"|{name}|{_n(c, 0, ' €')}|{s['trades_clos']}|{_n(s['r_net'], 2, ' R', True)}|{e(s['resultat'])} ({pc(s['resultat_pct'])})|{_n(s['dd_pct'], 1, ' %')}|"
+            for name, c, s in steps]
+    if (config.get("drawdown_control") or {}).get("actif"):
+        out += ["\n**Séances passées dans chaque palier** : " + " · ".join(f"{k} {_n(100 * t[k] / n, 0, ' %')}" for k in ("NOMINAL", "REDUIT", "OBSERVATION"))
+                + ". Les paliers réagissent après la perte : ils limitent la suite, pas le premier choc.\n"]
+    return out
 
 
 def earnings_section(res: dict, s: dict, before: tuple[dict, dict], config: dict, meta: dict) -> list[str]:
@@ -382,7 +411,8 @@ def earnings_section(res: dict, s: dict, before: tuple[dict, dict], config: dict
             ("Profit factor net", lambda x: _n(x.get("profit_factor_net"))), ("R moyen net [intervalle à 95 %]", ci),
             ("Drawdown max", lambda x: f"{_n(x['dd'], 0, ' €')} ({_n(x['dd_pct'], 1, ' %')})"),
             ("Performance nette", lambda x: f"{e(x['resultat'])} ({_n(x['resultat_pct'], 1, ' %', True)})")]
-    out = [f"## Règle des {lim} jours avant résultats : avant / après\n", "|Métrique|Avant (sans la règle)|Après (avec la règle)|", "|---|---|---|",
+    out = [f"## Règle des {lim} jours avant résultats : avant / après\n",
+           f"Mesure isolée, faite sur la version précédente du desk ({_n(meta['capital_total'], 0, ' €')}, sans palier de drawdown).\n", "|Métrique|Avant (sans la règle)|Après (avec la règle)|", "|---|---|---|",
            *[f"|{n}|{f(so)}|{f(s)}|" for n, f in rows]]
     cut, moved, new = (diff[k] for k in ("filtres", "deplaces", "nouveaux"))
     total = lambda ts: sum(t["pnl_net"] for t in ts)
@@ -412,7 +442,7 @@ def earnings_section(res: dict, s: dict, before: tuple[dict, dict], config: dict
 
 
 def render(meta: dict, res: dict, s: dict, years: list[dict], bench: dict, variants: list[tuple], config: dict,
-           before: tuple[dict, dict]) -> str:
+           before: tuple[dict, dict, dict, dict], view: dict, steps: list[tuple]) -> str:
     t, base = res["trades"], meta["capital"]
     e = lambda x: _n(x, 0, " €", True)
     pc = lambda x: _n(x, 1, " %", True)
@@ -433,10 +463,11 @@ def render(meta: dict, res: dict, s: dict, years: list[dict], bench: dict, varia
         f"{meta['titres']}/{meta['demandes']} titres · slippage {_n(SLIPPAGE)} % par ordre · frais de `data/portfolio.json`\n",
         "## Verdict\n",
         f"- {verdict} R moyen net : {_n(s['r_net'], 2, ' R', True)}, intervalle [{_n(low, 2, '', True)} ; {_n(high, 2, '', True)}].",
-        f"- Résultat net sur la période : {e(s['resultat'])} ({pc(s['resultat_pct'])}), soit {_n(abs(gap), 1)} points "
+        f"- Résultat net du trading sur la période : {e(s['resultat'])} ({pc(s['resultat_pct'])}), soit {_n(abs(gap), 1)} points "
         f"{'de plus' if gap > 0 else 'de moins'} que SPY en euros, avec {_n(res['investi_pct'], 0)} % du capital investi en moyenne.",
         f"- Les 5 meilleurs trades apportent {e(sum(best))} ; sans eux, le résultat serait de {e(s['resultat'] - sum(best))}.\n",
-        *earnings_section(res, s, before, config, meta),
+        *portfolio_section(view, steps, res, config),
+        *earnings_section(before[2], before[3], before[:2], config, meta),
         "## Résultats, slippage inclus\n", "|Métrique|Avant frais|Net de frais|", "|---|---|---|",
         f"|Trades clôturés|{len(t)}|{len(t)}|",
         f"|Win rate|{_n(s['win_brut'], 1, ' %')}|{_n(s.get('winrate_pct_net'), 1, ' %')}|",
@@ -501,7 +532,10 @@ def main() -> int:
     w, config = market.watchlist(), risk_engine.load_config()
     if not config.get("capital"):
         raise ValueError("capital non renseigné dans data/portfolio.json")
-    raw = collect(w["tickers"])
+    core_ticker = (config.get("core_satellite") or {}).get("core_ticker") or "SPY"
+    raw = collect(w["tickers"], [core_ticker])
+    if core_ticker not in raw["bars"]:
+        raise ValueError(f"cours de {core_ticker} absents chez Yahoo")
     tickers = [t for t in w["tickers"] if t in raw["bars"]]
     if len(tickers) < 0.8 * len(w["tickers"]):
         raise ValueError(f"données incomplètes : {len(tickers)}/{len(w['tickers'])} titres")
@@ -512,18 +546,25 @@ def main() -> int:
     run = lambda cfg=config, **k: simulate(d, sigs, cfg, sector, start, **k)
     res = run()
     s = stats(res, config)
-    old = run(earnings=False)
-    before = (old, stats(old, config))
+    # Version précédente : tout le capital au desk, sans palier. Sert aux comparaisons « avant / après ».
+    v2 = config | {"capital": config["capital_total"], "drawdown_control": {"actif": False}}
+    tiers_only = v2 | {"drawdown_control": config.get("drawdown_control")}
+    old, ref, mid = run(v2, earnings=False), run(v2), run(tiers_only)
+    before = (old, stats(old, v2), ref, stats(ref, v2))
+    steps = [("Version précédente", v2["capital"], before[3]), ("+ paliers de drawdown", v2["capital"], stats(mid, tiers_only)),
+             ("+ poche active réduite (**référence**)", config["capital"], s)]
     free = config | {"frais": (config.get("frais") or {}) | {"actif": False}}
     variants = [("**Référence** (0,05 %)", s)] + [(n, stats(r, config)) for n, r in (
         ("Slippage 0 %", run(slippage=0)), ("Slippage 0,10 %", run(slippage=0.10)),
         ("Ni frais ni slippage", run(free, slippage=0)), ("Sans breakeven", run(breakeven=False)),
         ("Bougie ambiguë : toujours le stop", run(stop_first=True)), ("Objectif fixe à 3 R", run(target_r=3)))]
     bench = benchmarks(d, raw, start, config["capital"])
+    core = raw["bars"][core_ticker]["Close"].reindex(d["days"], method="ffill") * d["fx"][market.place(core_ticker)[3]]
+    view = overview(res, bench, core, config)
     meta = {"releve": market.now_utc(), "debut": start.date().isoformat(), "fin": end.date().isoformat(), "titres": len(tickers),
-            "demandes": len(w["tickers"]), "capital": config["capital"], "signaux": len(sigs),
+            "demandes": len(w["tickers"]), "capital": config["capital"], "capital_total": config["capital_total"], "signaux": len(sigs),
             "sans_dates": [t for t in tickers if not any(start.date() <= x <= end.date() for x in raw["resultats"].get(t) or [])]}
-    text = render(meta, res, s, yearly(res, bench, config["capital"]), bench, variants, config, before)
+    text = render(meta, res, s, yearly(res, bench, config["capital"]), bench, variants, config, before, view, steps)
     REPORT.write_text(text, encoding="utf-8")
     if a.trades:
         with open(a.trades, "w", newline="", encoding="utf-8") as fh:

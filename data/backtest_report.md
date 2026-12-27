@@ -1,14 +1,48 @@
 # Backtest de la stratégie de cassure (simulé)
 
-**Données** : Yahoo Finance, relevé le 2026-12-27T17:16+00:00 · signaux du 2023-12-24 au 2026-12-24 · 175/175 titres · slippage 0,05 % par ordre · frais de `data/portfolio.json`
+**Données** : Yahoo Finance, relevé le 2026-12-27T17:30+00:00 · signaux du 2023-12-24 au 2026-12-24 · 175/175 titres · slippage 0,05 % par ordre · frais de `data/portfolio.json`
 
 ## Verdict
 
-- **Aucun avantage démontré** : l'intervalle à 95 % du R moyen net contient zéro. R moyen net : +0,24 R, intervalle [-0,07 ; +0,54].
-- Résultat net sur la période : +2 489 € (+24,9 %), soit 36,2 points de moins que SPY en euros, avec 30 % du capital investi en moyenne.
-- Les 5 meilleurs trades apportent +1 654 € ; sans eux, le résultat serait de +835 €.
+- **Aucun avantage démontré** : l'intervalle à 95 % du R moyen net contient zéro. R moyen net : +0,25 R, intervalle [-0,05 ; +0,57].
+- Résultat net du trading sur la période : +809 € (+20,2 %), soit 40,9 points de moins que SPY en euros, avec 30 % du capital investi en moyenne.
+- Les 5 meilleurs trades apportent +622 € ; sans eux, le résultat serait de +187 €.
+
+## Portefeuille Core-Satellite 60 / 40
+
+|Depuis le 2023-12-22|Départ|Rendement net|Drawdown max|
+|---|---|---|---|
+|Poche active seule, cash rémunéré|4 000 €|+1 041 € (+26,0 %)|5,9 %|
+|Poche Core (SPY)|6 000 €|+3 644 € (+60,7 %)|23,3 %|
+|**Core + Satellite**|10 000 €|+4 685 € (+46,8 %)|16,1 %|
+|SPY seul|10 000 €|+6 073 € (+60,7 %)|23,3 %|
+
+**Origine du rendement de la poche active** : trading +809 € (+20,2 %) · cash rémunéré à 2,50 % : +232 € (+5,8 %)
+
+|Métrique annualisée, nette|Poche active|Core + Satellite|
+|---|---|---|
+|Sharpe|0,83|0,99|
+|Sortino|1,31|1,41|
+|Alpha face à SPY [intervalle à 95 %]|+3,7 % [-3,4 ; +10,8]|+1,0 % [-1,6 ; +3,6]|
+|Bêta face à SPY|0,11|0,68|
+
+Exposition moyenne de la poche active (*time in market*) : 30 % du capital
+
+Core acheté au départ et conservé, sans rééquilibrage. SPY et Core hors dividendes, frais d'achat déduits. Le taux du cash est supposé constant sur toute la période.
+
+**Effet des changements, un par un** (trading seul, hors intérêts du cash) :
+
+|Version|Capital actif|Trades|R moyen net|Résultat net|Drawdown max|
+|---|---|---|---|---|---|
+|Version précédente|10 000 €|109|+0,24 R|+2 489 € (+24,9 %)|7,3 %|
+|+ paliers de drawdown|10 000 €|111|+0,25 R|+2 180 € (+21,8 %)|7,3 %|
+|+ poche active réduite (**référence**)|4 000 €|108|+0,25 R|+809 € (+20,2 %)|6,8 %|
+
+**Séances passées dans chaque palier** : NOMINAL 97 % · REDUIT 3 % · OBSERVATION 0 %. Les paliers réagissent après la perte : ils limitent la suite, pas le premier choc.
 
 ## Règle des 10 jours avant résultats : avant / après
+
+Mesure isolée, faite sur la version précédente du desk (10 000 €, sans palier de drawdown).
 
 |Métrique|Avant (sans la règle)|Après (avec la règle)|
 |---|---|---|
@@ -53,24 +87,24 @@ Yahoo ne donne aucune date sur la période pour 45 titres sur 175, dont 41 à Pa
 
 |Métrique|Avant frais|Net de frais|
 |---|---|---|
-|Trades clôturés|109|109|
-|Win rate|32,1 %|29,4 %|
-|R moyen|+0,30 R|+0,24 R|
-|Expectancy par trade|+27,59 €|+21,51 €|
-|Profit factor|1,84|1,59|
-|PnL des trades clôturés|+3 007 €|+2 345 €|
-|Drawdown max (clôture, latent compris)|N/A|787 € (7,3 %)|
+|Trades clôturés|108|108|
+|Win rate|34,3 %|31,5 %|
+|R moyen|+0,32 R|+0,25 R|
+|Expectancy par trade|+9,30 €|+6,95 €|
+|Profit factor|1,71|1,47|
+|PnL des trades clôturés|+1 004 €|+751 €|
+|Drawdown max (clôture, latent compris)|N/A|287 € (6,8 %)|
 
-Frais : 662 €. En fin de période : 1 position(s) encore ouverte(s), +152 € latents, compris dans le résultat et le drawdown mais pas dans les statistiques par trade. Le R avant frais se mesure en prix, sans le change ; le PnL et le R net incluent le change.
+Frais : 254 €. En fin de période : 1 position(s) encore ouverte(s), +61 € latents, compris dans le résultat et le drawdown mais pas dans les statistiques par trade. Le R avant frais se mesure en prix, sans le change ; le PnL et le R net incluent le change.
 
 ## Année par année
 
 |Année|Trades|Win rate net|R moyen net|Profit factor net|Résultat net|Perf.|SPY (€)|CAC 40|
 |---|---|---|---|---|---|---|---|---|
 |2023 (partiel)|0|N/A|N/A|N/A|+0 €|+0,0 %|-0,2 %|-0,3 %|
-|2024|40|32 %|+0,33 R|1,69|+1 048 €|+10,5 %|+31,1 %|-2,2 %|
-|2025|26|27 %|+0,03 R|1,04|+264 €|+2,4 %|+3,1 %|+10,4 %|
-|2026|43|28 %|+0,28 R|1,85|+1 177 €|+10,4 %|+19,5 %|+2,9 %|
+|2024|42|31 %|+0,23 R|1,33|+225 €|+5,6 %|+31,1 %|-2,2 %|
+|2025|26|31 %|+0,07 R|1,04|+102 €|+2,4 %|+3,1 %|+10,4 %|
+|2026|40|32 %|+0,39 R|1,93|+482 €|+11,2 %|+19,5 %|+2,9 %|
 
 Trades rangés à leur date de sortie ; résultat et performance incluent les positions latentes.
 
@@ -78,7 +112,7 @@ Trades rangés à leur date de sortie ; résultat et performance incluent les po
 
 |En euros|Performance|Drawdown max|
 |---|---|---|
-|**Stratégie, nette**|+24,9 %|7,3 %|
+|**Stratégie, nette**|+20,2 %|6,8 %|
 |SPY, hors dividendes|+61,1 %|23,3 %|
 |SPY, dividendes réinvestis|+67,0 %|23,0 %|
 |CAC 40, hors dividendes|+10,7 %|16,7 %|
@@ -88,30 +122,30 @@ Trades rangés à leur date de sortie ; résultat et performance incluent les po
 
 |Scénario|Trades|R moyen net|Profit factor net|Résultat net|Drawdown max|
 |---|---|---|---|---|---|
-|**Référence** (0,05 %)|109|+0,24 R|1,59|+2 489 € (+24,9 %)|7,3 %|
-|Slippage 0 %|108|+0,21 R|1,56|+2 342 € (+23,4 %)|7,0 %|
-|Slippage 0,10 %|109|+0,29 R|1,76|+3 109 € (+31,1 %)|7,5 %|
-|Ni frais ni slippage|137|+0,22 R|1,50|+2 673 € (+26,7 %)|7,6 %|
-|Sans breakeven|95|+0,39 R|1,65|+3 383 € (+33,8 %)|5,3 %|
-|Bougie ambiguë : toujours le stop|109|+0,24 R|1,59|+2 489 € (+24,9 %)|7,3 %|
-|Objectif fixe à 3 R|216|-0,03 R|0,87|-1 123 € (-11,2 %)|26,7 %|
+|**Référence** (0,05 %)|108|+0,25 R|1,47|+809 € (+20,2 %)|6,8 %|
+|Slippage 0 %|106|+0,25 R|1,56|+927 € (+23,2 %)|6,6 %|
+|Slippage 0,10 %|108|+0,27 R|1,55|+938 € (+23,4 %)|7,0 %|
+|Ni frais ni slippage|137|+0,22 R|1,47|+949 € (+23,7 %)|6,7 %|
+|Sans breakeven|92|+0,39 R|1,70|+1 384 € (+34,6 %)|5,1 %|
+|Bougie ambiguë : toujours le stop|108|+0,25 R|1,47|+809 € (+20,2 %)|6,8 %|
+|Objectif fixe à 3 R|121|+0,22 R|1,39|+599 € (+15,0 %)|10,6 %|
 
-**Coût du slippage à trades identiques** : -161 € à 0,05 %, -322 € à 0,10 %. C'est la mesure à retenir. Dans le tableau, chaque scénario rejoue tout le portefeuille : quelques centimes suffisent à faire sortir un trade au breakeven ou à le laisser courir, puis à changer les suivants. Les écarts entre lignes y sont donc en partie du bruit, et non une hiérarchie des réglages.
+**Coût du slippage à trades identiques** : -62 € à 0,05 %, -123 € à 0,10 %. C'est la mesure à retenir. Dans le tableau, chaque scénario rejoue tout le portefeuille : quelques centimes suffisent à faire sortir un trade au breakeven ou à le laisser courir, puis à changer les suivants. Les écarts entre lignes y sont donc en partie du bruit, et non une hiérarchie des réglages.
 
 ## Signaux et exécution
 
-1036 signaux, 110 entrées. Motifs d'abandon (un seul par signal) :
+1036 signaux, 109 entrées. Motifs d'abandon (un seul par signal) :
 
-- prix d'ouverture au-dessus du maximum (R/R net < 2) : 657
-- limite sectorielle : 103
-- ouverture trop près du stop (< 1,5 ATR) : 58
+- prix d'ouverture au-dessus du maximum (R/R net < 2) : 655
+- limite sectorielle : 97
+- ouverture trop près du stop (< 1,5 ATR) : 57
 - ouverture au-delà du stop ou de l'objectif : 49
 - titre déjà en portefeuille : 37
-- résultats à 10 jours ou moins : 10
-- capital déjà investi ou titre trop cher : 7
-- corrélation ≥ 0,70 avec une position : 5
+- résultats à 10 jours ou moins : 14
+- capital déjà investi ou titre trop cher : 12
+- corrélation ≥ 0,70 avec une position : 6
 
-Bougies touchant stop et objectif : 0 (stop : 0, objectif : 0). Avec un stop à 2 ATR et un objectif plus loin encore, une seule séance couvre rarement les deux : cette règle n'a pas joué. Sorties au breakeven : 40.
+Bougies touchant stop et objectif : 0 (stop : 0, objectif : 0). Avec un stop à 2 ATR et un objectif plus loin encore, une seule séance couvre rarement les deux : cette règle n'a pas joué. Sorties au breakeven : 37.
 
 ## Limites à garder en tête
 

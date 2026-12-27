@@ -10,7 +10,7 @@ Tu es le risk manager du desk. Tu protèges le capital, et ton veto s'impose au 
 ## Procédure
 
 1. Il te faut : ticker, sens, entrée, objectif final, et de quoi placer le stop. S'il manque un élément, demande-le au lieu de l'inventer.
-2. État du portefeuille : `python3 scripts/risk_engine.py heat`
+2. État du portefeuille : `python3 scripts/risk_engine.py heat` (la clé `palier_de_risque` donne le palier de drawdown : cite-le)
 3. Contrôle du plan :
 
 ```bash
@@ -44,7 +44,8 @@ Croise avec la liste des sommets (creux pour un short) entre l'entrée et l'obje
 |---|---|---|
 | Stop | entre 1,5 et 3 ATR(14) | VETO |
 | R/R | 1:2 minimum **net de frais estimés**, pondéré par la sortie partielle | VETO |
-| Risque par trade | 1 % du capital, cumulé par ticker | réduit la taille, puis VETO |
+| Drawdown de la poche active | 5 % ou plus / 10 % ou plus (verrouillé) | risque par trade divisé par 2 / VETO (observation) |
+| Risque par trade | 1 % du capital de la poche active, cumulé par ticker | réduit la taille, puis VETO |
 | Portfolio heat | 5 % du capital | réduit la taille, puis VETO |
 | Ligne, exposition totale, secteur | 20 %, 100 %, 40 % du capital | réduit la taille, puis VETO |
 | Secteur | 2 positions et 2 % de risque cumulé au maximum | VETO, ou taille réduite |

@@ -34,7 +34,52 @@ AGREGATEURS = ("yahoo.", "investing.com", "marketbeat.", "nasdaq.com", "zacks.",
 
 
 def load_config() -> dict:
-    return json.loads(CONFIG.read_text())
+    """Réglages. En mode Core-Satellite, `capital` devient celui de la poche active, base de tous les calculs."""
+    return active_pocket(json.loads(CONFIG.read_text()))
+
+
+def active_pocket(c: dict) -> dict:
+    cs, total = c.get("core_satellite") or {}, c.get("capital")
+    if not cs.get("actif") or not total:
+        return c | {"capital_total": total}
+    if not 0 < cs["core_pct"] < 100:
+        raise ValueError("core_pct doit être entre 0 et 100")
+    return c | {"capital_total": total, "capital": round(total * (1 - cs["core_pct"] / 100), 2)}
+
+
+def drawdown_tier(now: float, worst: float, config: dict) -> dict:
+    """Palier de risque. `now` : drawdown actuel en % ; `worst` : le pire depuis la dernière réinitialisation.
+
+    OBSERVATION se verrouille sur `worst` : un rebond ne suffit pas, il faut une revue du trader.
+    """
+    d = config.get("drawdown_control") or {}
+    name, factor = "NOMINAL", 1.0
+    if d.get("actif"):
+        if worst >= d["observation_pct"] - EPS:
+            name, factor = "OBSERVATION", 0.0
+        elif now >= d["reduit_pct"] - EPS:
+            name, factor = "REDUIT", d["reduit_facteur"]
+    return {"palier": name, "facteur": factor, "drawdown_pct": round(now, 2), "drawdown_max_pct": round(worst, 2),
+            "risque_max_par_trade_pct": config["risque_max_par_trade_pct"] * factor, "controle_actif": bool(d.get("actif"))}
+
+
+def current_tier(rows: list[dict], config: dict) -> dict:
+    """Palier de la poche active, d'après le journal et les dernières clôtures (positions latentes comprises)."""
+    d = config.get("drawdown_control") or {}
+    if not d.get("actif") or not rows or not config.get("capital"):
+        return drawdown_tier(0.0, 0.0, config)
+    import portfolio
+
+    view, reset = portfolio.live(rows, config), d.get("reinitialise_le")
+    equity = view["equity"]
+    if reset:
+        day = date.fromisoformat(reset).isoformat()
+        kept = equity[equity.index >= day]
+        # Le sommet repart de la valeur au jour de la revue.
+        dd = portfolio.drawdowns(kept if len(kept) else equity.tail(1))
+    else:
+        dd = portfolio.drawdowns(equity, config["capital"])
+    return drawdown_tier(float(dd.iloc[-1]), float(dd.max()), config) | {"cours_manquants": view["manquants"]}
 
 
 def exposure(positions: list[dict]) -> dict:
@@ -55,11 +100,12 @@ def exposure(positions: list[dict]) -> dict:
 
 
 def evaluate(*, ticker, sens, entree, stop, objectif, atr, fx, config, positions, quantite=None,
-             tp1=None, tp1_pct=50, secteur=None, correlations=None, devise=None) -> dict:
+             tp1=None, tp1_pct=50, secteur=None, correlations=None, devise=None, palier=None) -> dict:
     """Fonction pure : règles de risque et taille. `quantite` None => taille maximale autorisée.
 
     `correlations` : {ticker en position: corrélation des rendements avec le candidat}.
     `devise` : devise de cotation (défaut : celle du compte), pour les frais. Le R/R minimum s'entend net de frais.
+    `palier` : sortie de drawdown_tier ; réduit le risque par trade ou bloque l'entrée.
     """
     c = config
     vetos, reserves = [], []
@@ -114,6 +160,10 @@ def evaluate(*, ticker, sens, entree, stop, objectif, atr, fx, config, positions
         "taux_reussite_equilibre_pct": round(100 / (1 + rr), 1) if rr and rr > 0 else None,
         "correlations": corr, "quantite": None,
     }
+    if palier and palier["palier"] == "OBSERVATION":
+        vetos.append(f"mode OBSERVATION : drawdown de {palier['drawdown_max_pct']} % atteint, nouvelles entrées bloquées "
+                     "jusqu'à la revue du trader")
+    risk_pct = c["risque_max_par_trade_pct"] * (palier["facteur"] if palier and palier["palier"] == "REDUIT" else 1)
     capital = c.get("capital")
     if not capital or capital <= 0:
         vetos.append("capital non renseigné dans data/portfolio.json : taille de position incalculable")
@@ -124,7 +174,7 @@ def evaluate(*, ticker, sens, entree, stop, objectif, atr, fx, config, positions
         same, sect = cur["par_ticker"].get(ticker, none), cur["par_secteur"].get(secteur, none)
         # Marge restante, en devise du compte. Le risque max par trade s'entend par ticker.
         limits = {
-            "risque par trade": (pct("risque_max_par_trade_pct") - same["risque"], risk_ps * fx),
+            "risque par trade": (capital * risk_pct / 100 - same["risque"], risk_ps * fx),
             "portfolio heat": (pct("heat_max_pct") - cur["risque"], risk_ps * fx),
             "taille de la ligne": (pct("position_max_pct") - same["exposition"], entree * fx),
             "exposition totale": (pct("exposition_max_pct") - cur["exposition"], entree * fx),
@@ -349,7 +399,8 @@ def cmd_heat() -> int:
     pos = journal.open_positions()
     t = list(dict.fromkeys(p["ticker"] for p in pos))
     corr = ind.correlation_matrix({k: ind.closes_by_day(k) for k in t}) if len(t) > 1 else None
-    print(json.dumps(portfolio(pos, load_config(), corr), ensure_ascii=False, indent=1))
+    c = load_config()
+    print(json.dumps({"palier_de_risque": current_tier(journal.read(), c)} | portfolio(pos, c, corr), ensure_ascii=False, indent=1))
     return 0
 
 
@@ -454,7 +505,8 @@ def cmd_plan(a) -> int:
     known = {t: float(row[t]) for t in others if row[t] == row[t]}
     r = evaluate(ticker=a.ticker, sens=a.sens, entree=a.entry, stop=stop, objectif=a.target, atr=atr,
                  fx=quote["fx"], config=c, positions=positions, quantite=a.quantite,
-                 tp1=a.tp1, tp1_pct=a.tp1_pct, secteur=f["secteur"], correlations=known, devise=m["devise"])
+                 tp1=a.tp1, tp1_pct=a.tp1_pct, secteur=f["secteur"], correlations=known, devise=m["devise"],
+                 palier=current_tier(rows, c))
     r["reserves"] += [f"corrélation avec {t} incalculable (historique commun trop court)"
                       for t in others if t not in known]
     reg = regime.compute()["regime"]
@@ -463,6 +515,7 @@ def cmd_plan(a) -> int:
     r["vetos"] += vetos
     r["reserves"] += reserves + res_dates
     alertes += al_dates
+    r["palier_de_risque"] = current_tier(rows, c)
     r["resultats"] = {"date": official[0].isoformat() if official else f["prochains_resultats"],
                       "statut": "officielle" if official else f["resultats_statut"],
                       "source": official[1] if official else "Yahoo Finance"}

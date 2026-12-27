@@ -6,7 +6,7 @@
   journal.py stop  --id 1 --stop 198            # déplace le stop
   journal.py close --id 1 --exit 218 --raison objectif [--quantite 5] [--lecons "..."]
   journal.py split --id 1 --ratio 10 --date 2026-06-10   # après une alerte de split
-  journal.py note  --id 1 --lecons "..."        # leçon d'un trade clos automatiquement
+  journal.py note  --id 1 --lecons "..." --respect-plan oui --cause tp_atteint   # bilan d'un trade clos
   journal.py list [--ouverts | --id 1]
 
 `add` recontrôle stop, R/R, taille, heat et secteur, et refuse un ordre en VETO (la corrélation,
@@ -31,7 +31,8 @@ JOURNAL = Path(__file__).resolve().parent.parent / "data" / "journal.csv"
 FIELDS = ["id", "date_entree", "ticker", "secteur", "sens", "quantite", "quantite_restante", "entree", "stop_initial", "stop_actuel",
           "stop_date", "stop_precedent", "tp1", "tp1_pct", "objectif", "atr14", "devise", "fx", "ratio_rr", "risque_montant", "setup", "these", "derogation",
           "statut", "derniere_verif", "split_date", "breakeven_date", "tp1_date", "date_sortie", "fx_sortie", "sortie", "raison_sortie", "pnl",
-          "frais_entree", "frais", "pnl_net", "r_multiple", "lecons"]
+          "frais_entree", "frais", "pnl_net", "r_multiple", "respect_plan", "cause_sortie_categorie", "lecons"]
+CAUSES = ["signal_faible", "gap_resultats", "effet_change", "hors_zone", "marche_global", "tp_atteint"]
 NUM = ["frais_entree", "frais", "pnl_net", "stop_precedent", "fx_sortie", "quantite", "quantite_restante", "tp1", "tp1_pct", "entree", "stop_initial", "stop_actuel", "objectif", "atr14", "fx", "ratio_rr",
        "risque_montant", "sortie", "pnl", "r_multiple"]
 
@@ -72,8 +73,15 @@ def _find_open(rows, id_):
 
 def add(a) -> dict:
     rows, config = read(), risk_engine.load_config()
+    try:
+        tier = risk_engine.current_tier(rows, config)
+    except Exception as e:
+        # Un ordre déjà exécuté doit rester enregistrable même si Yahoo est muet.
+        if not a.derogation:
+            raise ValueError(f"palier de risque incalculable, rien n'a été enregistré : {e}")
+        tier = None
     v = risk_engine.evaluate(ticker=a.ticker, sens=a.sens, entree=a.entry, stop=a.stop, objectif=a.target,
-                      atr=a.atr, fx=a.fx, tp1=a.tp1, tp1_pct=a.tp1_pct, secteur=a.secteur, devise=a.devise, config=config, quantite=a.quantite,
+                      atr=a.atr, fx=a.fx, tp1=a.tp1, tp1_pct=a.tp1_pct, secteur=a.secteur, devise=a.devise, palier=tier, config=config, quantite=a.quantite,
                       positions=[r for r in rows if r["statut"] == "OPEN"])
     if (a.stop - a.entry) * (1 if a.sens == "long" else -1) >= 0:
         raise ValueError("stop du mauvais côté de l'entrée")
@@ -141,8 +149,20 @@ def close(a) -> dict:
         raise ValueError(f"quantité à solder invalide (reste {r['quantite_restante']:g})")
     apply_exit(r, a.exit, q, a.date, a.fx or r["fx"], a.raison, risk_engine.load_config())
     r["lecons"] = a.lecons or r["lecons"]
+    _review(r, a)
     write(rows)
     return r
+
+
+def _review(r: dict, a) -> None:
+    """Post-mortem structuré : facultatif, réservé aux trades clos."""
+    new = {k: v for k, v in (("respect_plan", getattr(a, "respect_plan", None)),
+                             ("cause_sortie_categorie", getattr(a, "cause", None))) if v}
+    if new and r["statut"] == "OPEN":
+        raise ValueError("respect_plan et cause ne se renseignent que sur un trade clos")
+    if new.get("respect_plan", "oui") not in ("oui", "non") or new.get("cause_sortie_categorie", CAUSES[0]) not in CAUSES:
+        raise ValueError(f"respect_plan : oui ou non ; cause : {', '.join(CAUSES)}")
+    r |= new
 
 
 def split(a) -> dict:
@@ -165,13 +185,21 @@ def note(a) -> dict:
     r = next((r for r in rows if r["id"] == a.id), None)
     if r is None:
         raise ValueError(f"trade {a.id} introuvable")
-    r["lecons"] = a.lecons
+    if not (a.lecons or getattr(a, "respect_plan", None) or getattr(a, "cause", None)):
+        raise ValueError("rien à noter : donne --lecons, --respect-plan ou --cause")
+    r["lecons"] = a.lecons or r["lecons"]
+    _review(r, a)
     write(rows)
     return r
 
 
 def _date(s):
     return date.fromisoformat(s).isoformat()
+
+
+def _review_args(s) -> None:
+    s.add_argument("--respect-plan", choices=["oui", "non"], help="le plan a-t-il été suivi ?")
+    s.add_argument("--cause", choices=CAUSES, help="cause principale de la sortie")
 
 
 def main() -> int:
@@ -200,7 +228,8 @@ def main() -> int:
     s.add_argument("--date", required=True, type=_date, help="date du split donnée par l'alerte")
     s = sub.add_parser("note")
     s.add_argument("--id", required=True, type=int)
-    s.add_argument("--lecons", required=True)
+    s.add_argument("--lecons")
+    _review_args(s)
     s = sub.add_parser("close")
     s.add_argument("--id", required=True, type=int)
     s.add_argument("--exit", required=True, type=float)
@@ -208,6 +237,7 @@ def main() -> int:
     s.add_argument("--raison", required=True, choices=["objectif", "stop", "temps", "these_invalidee", "discretion"])
     s.add_argument("--fx", type=float, help="taux à la sortie (défaut : taux d'entrée)")
     s.add_argument("--lecons")
+    _review_args(s)
     s.add_argument("--date", type=_date, default=date.today().isoformat())
     s = sub.add_parser("list")
     s.add_argument("--ouverts", action="store_true")
