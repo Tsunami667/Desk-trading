@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import alerts
 import check_exits
 import fundamentals
 import indicators as ind
@@ -508,3 +509,60 @@ def test_ajustement_apres_split(jr):
     r = journal.split(Namespace(id=1, ratio=10, date="2026-01-06"))
     assert (r["quantite"], r["entree"], r["stop_actuel"], r["objectif"]) == (100, 10, 9, 12)
     assert play(r, (11, 12.1, 10.9, 11.8), start=7) == ("CLOSED_TP", 12, 200, 2)
+
+
+def cand(t, conforme=True, exclu=None, day="2026-01-05"):
+    return {"ticker": t, "exclu": exclu, "score": 80.0, "date_barre": day, "cloture": 100.0, "volume_relatif_20j": 1.2,
+            "template_tendance": {"conforme": conforme}}
+
+
+VIDE = {"soldes": [], "template": {}, "cassure": {}, "proche": {}}
+names = lambda events: [e["titre"] for e in events]
+
+
+def test_alerte_silence_par_defaut():
+    rows, near = [cand("A"), cand("B", conforme=False)], {"A": ("proche", 101.0)}
+    ev_, state = alerts.detect(rows, near, [], None)
+    assert ev_ == [] and state["template"] == {"A": "2026-01-05"}  # premier passage : mémoire remplie en silence
+    assert alerts.detect(rows, near, [], state)[0] == []  # rien de nouveau
+
+
+def test_alerte_nouveau_8_sur_8():
+    ev_, state = alerts.detect([cand("A"), cand("B", exclu="liquidité"), cand("C", conforme=False)], {}, [], VIDE)
+    assert names(ev_) == ["A 8/8"]
+    # A sort du 8/8, puis y revient : silence sous 10 jours, alerte au-delà
+    _, state = alerts.detect([cand("A", conforme=False, day="2026-01-06")], {}, [], state)
+    assert alerts.detect([cand("A", day="2026-01-08")], {}, [], state)[0] == []
+    assert names(alerts.detect([cand("A", day="2026-01-20")], {}, [], state)[0]) == ["A 8/8"]
+
+
+def test_alerte_approche_puis_cassure():
+    seen = VIDE | {"template": {"A": "2026-01-05"}}
+    ev_, s = alerts.detect([cand("A")], {"A": ("proche", 101.0)}, [], seen)
+    assert names(ev_) == ["A proche cassure"]
+    ev_, s = alerts.detect([cand("A", day="2026-01-06")], {"A": ("cassure", 101.0)}, [], s)
+    assert names(ev_) == ["A cassure"]
+    assert alerts.detect([cand("A", day="2026-01-07")], {"A": ("proche", 103.0)}, [], s)[0] == []
+
+
+def test_alerte_trade_solde_une_seule_fois():
+    sl, manual = held(), held(id=2, statut="CLOSED", date_sortie="2026-01-06")
+    play(sl, (95, 96, 89, 91))
+    ev_, s = alerts.detect([], {}, [sl, manual, held(id=3)], None)
+    assert names(ev_) == ["X SL touché"] and "-1.00 R" in ev_[0]["detail"]
+    assert alerts.detect([], {}, [sl], s)[0] == []
+
+
+def test_niveau_de_cassure():
+    df = pd.DataFrame({"High": [100.0] * 20 + [104.0], "Close": [98.0] * 20 + [103.0]})
+    assert alerts.breakout(df, 2) == ("cassure", 100)
+    assert alerts.breakout(df.assign(Close=99.5), 2)[0] == "proche"
+    assert alerts.breakout(df.assign(Close=97.0), 2)[0] is None
+
+
+def test_titre_et_corps():
+    e = [{"titre": t, "detail": "d"} for t in ("SAN.PA SL touché", "V cassure", "A 8/8", "B 8/8")]
+    assert alerts.title(e[:2], date(2026, 12, 27)) == "[Alerte Desk] 27/12 — SAN.PA SL touché / V cassure"
+    assert alerts.title(e, date(2026, 12, 27)).endswith("A 8/8 / +1")
+    b = alerts.body(e, "<!-- x -->\n# Dernier scan\n\n## Régime : NEUTRE")
+    assert "V cassure" in b and "NEUTRE" in b and "<!--" not in b

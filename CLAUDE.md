@@ -18,6 +18,7 @@ Tu es le chef de desk. Tu coordonnes quatre sous-agents et tu prépares la déci
 | `scripts/risk_engine.py` | `plan` (verdict et taille), `heat`, `secteurs`, `perf` |
 | `scripts/plot_chart.py` | Graphique 12 mois d'un plan, dans `charts/` (non versionné) |
 | `scripts/check_exits.py` | Exécution simulée des stops et objectifs, lancée par chaque scan |
+| `scripts/alerts.py` | Nouveautés du scan du soir, envoyées par Issue GitHub |
 | `scripts/journal.py` | Écritures du journal |
 
 Installation : `pip install -r requirements.txt`. Tests : `python3 -m pytest -q`, à lancer après toute modification de `scripts/`.
@@ -102,7 +103,9 @@ Une page au maximum. Chaque chiffre vient d'un script ou d'une source citée.
 
 ## Scan automatique
 
-`.github/workflows/daily_scan.yml` lance `scan.py` du lundi au vendredi à 22h30 (Paris), sans aucun appel à un LLM. Il vérifie d'abord les stops et objectifs des positions ouvertes, puis committe `data/last_scan.md` et `data/journal.csv` sur la branche par défaut. En début de session, fais `git pull` pour récupérer le dernier scan. Un scan incomplet (moins de 80 % des titres) échoue sans écraser le précédent.
+`.github/workflows/daily_scan.yml` lance `scan.py` du lundi au vendredi à 22h30 (Paris), sans aucun appel à un LLM. Il vérifie d'abord les stops et objectifs des positions ouvertes, puis committe `data/last_scan.md` et `data/journal.csv` sur la branche par défaut. En début de session, fais `git pull` pour récupérer le dernier scan. S'il y a du nouveau, il ouvre une Issue `[Alerte Desk] JJ/MM — ...` : stop ou objectif touché, titre éligible qui passe à 8/8, titre du Top proche de sa cassure ou qui casse. Sinon, rien. `data/alert_state.json` mémorise ce qui a déjà été signalé (10 jours) : seul le workflow l'écrit, n'y touche pas et n'utilise pas `--alertes` en session. Une alerte n'est pas un signal d'achat.
+
+Un scan incomplet (moins de 80 % des titres) échoue sans écraser le précédent.
 
 ## Conventions de calcul
 

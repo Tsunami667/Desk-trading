@@ -2,6 +2,7 @@
 
   python3 scripts/scan.py                # scanne, écrit data/last_scan.md, affiche le Top
   python3 scripts/scan.py --reutiliser   # réaffiche le dernier scan s'il est encore à jour
+  python3 scripts/scan.py --alertes DOSSIER   # réservé au workflow GitHub : prépare une Issue s'il y a du nouveau
 
 La sortie standard s'arrête avant le tableau complet, qui reste dans data/last_scan.md.
 
@@ -18,6 +19,7 @@ from datetime import timedelta
 
 import pandas as pd
 
+import alerts
 import check_exits
 import fundamentals
 import indicators as ind
@@ -231,7 +233,7 @@ def render(reg: dict, top: list[dict], rows: list[dict], funds: dict, positions:
     return "\n".join(out)
 
 
-def run() -> str:
+def run(alert_dir=None) -> str:
     # Avant le lot : la vérification lit chaque position seule, avec ses splits.
     w, checked = market.watchlist(), check_exits.run()
     f = {"template_min": 6, "liquidite_min_millions": 10, "top_min": 5, "top_max": 8,
@@ -267,14 +269,18 @@ def run() -> str:
     tmp = OUT.with_suffix(".tmp")
     tmp.write_text(text, encoding="utf-8")
     tmp.replace(OUT)
+    if alert_dir:
+        alerts.prepare(market.Path(alert_dir), rows, top, journal.read(), text.split(FULL)[0],
+                       pd.Timestamp.now(tz="Europe/Paris").date())
     return text
 
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--reutiliser", action="store_true", help="évite un nouveau scan si aucune clôture n'a eu lieu depuis")
+    p.add_argument("--alertes", metavar="DOSSIER")
     a = p.parse_args()
-    text = (reusable(pd.Timestamp.now(tz="UTC")) if a.reutiliser else None) or run()
+    text = (reusable(pd.Timestamp.now(tz="UTC")) if a.reutiliser and not a.alertes else None) or run(a.alertes)
     print(text.split(FULL)[0] + "Tableau complet : data/last_scan.md")
     return 0
 
