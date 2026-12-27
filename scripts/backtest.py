@@ -8,6 +8,8 @@ Signal, à la clôture de J (aucune donnée postérieure) : template 8/8, clôtu
 Plan : stop = clôture - 2 ATR, objectif = plus haut 20 j + amplitude des 20 j (celui des tickets du desk).
 Entrée : à l'Open de J+1, si `risk_engine.evaluate` rend GO à ce prix, stop et objectif inchangés. Ce contrôle
 applique le prix maximal (R/R net >= 2), la distance du stop, la taille, le heat, les secteurs, les corrélations.
+Résultats : pas d'entrée à `resultats_alerte_jours` (10) jours calendaires ou moins de la prochaine publication
+connue de Yahoo. Sans date connue, le trade n'est pas bloqué, mais il est compté « sans date vérifiée ».
 Priorité, si plusieurs signaux arrivent ensemble : meilleur score de scan, puis ordre alphabétique.
 Sorties : gap au-delà d'un niveau = Open ; stop et objectif dans la même bougie = le plus proche de l'Open
 (stop en cas d'égalité) ; breakeven actif dès la séance suivante. Slippage défavorable à chaque ordre.
@@ -18,8 +20,9 @@ import csv
 import json
 import pickle
 import sys
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
 import numpy as np
@@ -36,20 +39,43 @@ import scan
 REPORT = market.DATA / "backtest_report.md"
 SECTORS = market.DATA / "sectors.json"
 YEARS, SLIPPAGE, VOLUME_MIN = 3, 0.05, 1.5
+# Au-delà d'un semestre sans publication, il manque forcément une date chez Yahoo.
+TROU_JOURS = 190
 RANKS = ("rs", "m6", "m12")
 
 
 # --- Données
 
+def earnings_history(ticker: str) -> list[date] | None:
+    """Dates de publication connues de Yahoo, passées et à venir, au fuseau de la place. None si la requête échoue."""
+    try:
+        d = yf.Ticker(ticker).get_earnings_dates(limit=30)
+    except Exception:
+        return None
+    return [] if d is None else sorted({x.date() for x in d.index.tz_convert(market.place(ticker)[1])})
+
+
+def next_known(dates: list[date] | None, day: date) -> date | None:
+    """Prochaine publication connue à partir de `day` inclus, ou None si Yahoo a un trou à cet endroit."""
+    i = bisect_left(dates or [], day)
+    return dates[i] if dates and i < len(dates) and (dates[i] - day).days <= TROU_JOURS else None
+
+
 def collect(tickers: list[str]) -> dict:
     """Cinq ans de cours (3 testés, 2 pour amorcer les indicateurs), gardés en cache pour la journée."""
-    cache = market.PRICES / f"backtest_{date.today()}.pkl"
+    cache = market.PRICES / f"backtest_v2_{date.today()}.pkl"
     if cache.exists():
         return pickle.loads(cache.read_bytes())
     market.preload(tickers + ["SPY", "QQQ", "^VIX", "^FCHI", "EURUSD=X"], period="5y")
     adj = yf.Ticker("SPY").history(period="5y", auto_adjust=True)["Close"]
     out = {"bars": {t: x["df"].set_axis(pd.DatetimeIndex(x["df"].index.date)) for t, x in market._BATCH.items()},
            "devise": {t: market.place(t)[3] for t in tickers}, "spy_dividendes": adj.set_axis(pd.DatetimeIndex(adj.index.date))}
+    with ThreadPoolExecutor(4) as pool:
+        out["resultats"] = dict(zip(tickers, pool.map(earnings_history, tickers)))
+    failed = [t for t, x in out["resultats"].items() if x is None]
+    # Sans ce contrôle, une panne de Yahoo désactiverait la règle des résultats sans le dire.
+    if len(failed) > 0.05 * len(tickers):
+        raise ValueError(f"dates de résultats indisponibles pour {len(failed)}/{len(tickers)} titres, relancer plus tard")
     market.PRICES.mkdir(parents=True, exist_ok=True)
     cache.write_bytes(pickle.dumps(out))
     return out
@@ -120,7 +146,7 @@ def prepare(raw: dict, tickers: list[str]) -> dict:
     return {"feats": feats, "days": days, "rs_rang": rs.rank(axis=1, pct=True), "mom_rang": mom, "close": panel("Close").ffill(),
             "regime": regimes(*(bars[t]["Close"] for t in ("SPY", "QQQ", "^VIX"))).reindex(days, method="ffill"),
             "fx": {"EUR": pd.Series(1.0, index=days), "USD": fx.reindex(days, method="ffill")},
-            "devise": raw["devise"], "bars": bars, "corr": {}}
+            "devise": raw["devise"], "resultats": raw["resultats"], "bars": bars, "corr": {}}
 
 
 def signals(d: dict, f: dict, start: pd.Timestamp) -> list[dict]:
@@ -180,11 +206,11 @@ def _reason(r: dict) -> str:
 
 
 def simulate(d: dict, sigs: list[dict], config: dict, sector: dict, start: pd.Timestamp, slippage: float = SLIPPAGE,
-             breakeven: bool = True, stop_first: bool = False, target_r: float | None = None) -> dict:
+             breakeven: bool = True, stop_first: bool = False, target_r: float | None = None, earnings: bool = True) -> dict:
     slip, base, g = slippage / 100, config["capital"], config.get("gestion") or {}
     be_r = g.get("breakeven_r", 1.0) if breakeven and g.get("breakeven_actif", True) else None
     orders, pos, closed, curve, invested = {}, [], [], {}, {}
-    ignored, ambiguous = Counter(), Counter()
+    ignored, ambiguous, blocked = Counter(), Counter(), []
     realised = 0.0  # PnL net encaissé, frais d'entrée déduits dès l'achat
     for s in sigs:
         orders.setdefault(s["jour"], []).append(s)
@@ -206,12 +232,19 @@ def simulate(d: dict, sigs: list[dict], config: dict, sector: dict, start: pd.Ti
             if r["verdict"] != "GO" or any(v != v for v in corr.values()):
                 ignored[_reason(r) or "corrélation incalculable"] += 1
                 continue
+            # En dernier : on ne compte que les entrées que cette règle empêche à elle seule.
+            due = next_known(d["resultats"].get(t), day.date())
+            if earnings and due and (due - day.date()).days <= config["resultats_alerte_jours"]:
+                ignored[f"résultats à {config['resultats_alerte_jours']} jours ou moins"] += 1
+                blocked.append((t, day.date().isoformat()))
+                continue
             fill, q = o * (1 + slip), r["quantite"]
             fee = costs.order_cost(fill * q * fx, cur, config, t, achat=True)
             realised -= fee
             pos.append({"ticker": t, "secteur": sector.get(t), "sens": "long", "devise": cur, "fx": fx, "quantite_restante": q,
                         "entree": fill, "stop_actuel": stop, "stop_initial": stop, "objectif": target, "signal": s["signal"],
-                        "date_entree": day, "ouverture": o, "score": s["score"], "frais": fee})
+                        "date_entree": day, "ouverture": o, "score": s["score"], "frais": fee,
+                        "publication": due.isoformat() if due else ""})
         # 2. Sorties. L'entrée ayant lieu à l'Open, toute la bougie du jour compte aussi pour les nouvelles lignes.
         for p in list(pos):
             x = d["feats"][p["ticker"]]
@@ -229,7 +262,7 @@ def simulate(d: dict, sigs: list[dict], config: dict, sector: dict, start: pd.Ti
                 realised += gross - fee
                 ambiguous[kind] += amb
                 pos.remove(p)
-                closed.append({"id": len(closed) + 1, **{k: p[k] for k in ("ticker", "secteur", "devise", "score", "entree", "stop_initial", "objectif")},
+                closed.append({"id": len(closed) + 1, **{k: p[k] for k in ("ticker", "secteur", "devise", "score", "entree", "stop_initial", "objectif", "publication")},
                                "signal": p["signal"].date().isoformat(), "date_entree": p["date_entree"].date().isoformat(),
                                "date_sortie": day.date().isoformat(), "quantite": q, "sortie": price, "ouverture": p["ouverture"], "niveau_sortie": level,
                                "fx_entree": p["fx"], "fx_sortie": fx, "raison": kind,
@@ -245,7 +278,7 @@ def simulate(d: dict, sigs: list[dict], config: dict, sector: dict, start: pd.Ti
         curve[day], invested[day] = base + realised + sum(value) - sum(cost), sum(value)
     equity = pd.Series(curve)
     return {"trades": closed, "ouverts": pos, "equity": equity, "latent": float(equity.iloc[-1] - base - realised),
-            "investi_pct": float((pd.Series(invested) / equity).mean() * 100), "ignores": ignored, "ambigus": ambiguous}
+            "investi_pct": float((pd.Series(invested) / equity).mean() * 100), "ignores": ignored, "bloques": blocked, "ambigus": ambiguous}
 
 
 # --- Statistiques
@@ -313,6 +346,24 @@ def benchmarks(d: dict, raw: dict, start: pd.Timestamp, base: float) -> dict:
     return {k: (v.dropna() / v.dropna().iloc[0] * base) for k, v in s.items()}
 
 
+def compare(before: dict, after: dict) -> dict:
+    """Trades que la règle des résultats retire, et effets en chaîne sur le reste du portefeuille."""
+    key = lambda t: (t["ticker"], t["date_entree"])
+    a, b = ({key(t): t for t in r["trades"]} for r in (before, after))
+    cut = set(after["bloques"])
+    return {"filtres": [t for k, t in a.items() if k in cut], "deplaces": [t for k, t in a.items() if k not in cut and k not in b],
+            "nouveaux": [t for k, t in b.items() if k not in a]}
+
+
+def coverage(res: dict) -> list[tuple]:
+    """(zone, entrées, sans date de publication vérifiée) pour toutes les entrées, soldées ou non."""
+    p = [(t["ticker"], bool(t["publication"])) for t in res["trades"]] + \
+        [(t["ticker"], bool(t["publication"])) for t in res["ouverts"]]
+    zones = (("États-Unis", lambda t: "." not in t), ("Europe", lambda t: "." in t), ("dont Paris", lambda t: t.endswith(".PA")),
+             ("dont Allemagne", lambda t: t.endswith(".DE")), ("dont Pays-Bas", lambda t: t.endswith(".AS")))
+    return [(z, sum(f(t) for t, _ in p), sum(f(t) and not ok for t, ok in p)) for z, f in zones]
+
+
 # --- Rapport
 
 def _n(x, digits=2, unit="", sign=False) -> str:
@@ -322,7 +373,46 @@ def _n(x, digits=2, unit="", sign=False) -> str:
     return f"{x:{'+' if sign else ''},.{digits}f}".replace(",", " ").replace(".", ",") + unit
 
 
-def render(meta: dict, res: dict, s: dict, years: list[dict], bench: dict, variants: list[tuple], config: dict) -> str:
+def earnings_section(res: dict, s: dict, before: tuple[dict, dict], config: dict, meta: dict) -> list[str]:
+    old, so = before
+    lim, diff = config["resultats_alerte_jours"], compare(old, res)
+    e = lambda x: _n(x, 0, " €", True)
+    ci = lambda x: f"{_n(x['r_net'], 2, ' R', True)} " + ("(N/A)" if x["ic"] is None else f"[{_n(x['ic'][0], 2, '', True)} ; {_n(x['ic'][1], 2, '', True)}]")
+    rows = [("Trades clôturés", lambda x: str(x["trades_clos"])), ("Win rate net", lambda x: _n(x.get("winrate_pct_net"), 1, " %")),
+            ("Profit factor net", lambda x: _n(x.get("profit_factor_net"))), ("R moyen net [intervalle à 95 %]", ci),
+            ("Drawdown max", lambda x: f"{_n(x['dd'], 0, ' €')} ({_n(x['dd_pct'], 1, ' %')})"),
+            ("Performance nette", lambda x: f"{e(x['resultat'])} ({_n(x['resultat_pct'], 1, ' %', True)})")]
+    out = [f"## Règle des {lim} jours avant résultats : avant / après\n", "|Métrique|Avant (sans la règle)|Après (avec la règle)|", "|---|---|---|",
+           *[f"|{n}|{f(so)}|{f(s)}|" for n, f in rows]]
+    cut, moved, new = (diff[k] for k in ("filtres", "deplaces", "nouveaux"))
+    total = lambda ts: sum(t["pnl_net"] for t in ts)
+    out += ["", f"**{len(cut)} trades filtrés**, pour un PnL net de {e(total(cut))}. Effets en chaîne, la place libérée changeant la suite : "
+            f"{len(moved)} trades disparus ({e(total(moved))}) et {len(new)} nouveaux ({e(total(new))}). "
+            "Le reste de l'écart vient des tailles et des positions encore ouvertes.\n"]
+    if so["ic"] and s["ic"] and so["ic"][0] <= s["r_net"] <= so["ic"][1]:
+        out += ["Le nouveau R moyen reste dans l'intervalle d'avant : l'effet de la règle sur la rentabilité n'est pas démontré. "
+                "Elle se justifie comme protection contre les gaps, pas comme source de gain.\n"]
+    if cut:
+        out += ["|Trade filtré|Entrée|Publication|Jours|Sortie|R net|PnL net|", "|" + "---|" * 7]
+        out += [f"|{t['ticker']}|{t['date_entree']}|{t['publication']}|{(date.fromisoformat(t['publication']) - date.fromisoformat(t['date_entree'])).days}|"
+                f"{t['date_sortie']}|{_n(t['r_net'], 2, ' R', True)}|{e(t['pnl_net'])}|" for t in sorted(cut, key=lambda t: t["r_net"])] + [""]
+    dell = [t for t in old["trades"] if (t["ticker"], t["date_entree"]) == ("DELL", "2024-05-30")]
+    if dell:
+        t = dell[0]
+        ok = t in cut
+        out += [f"**Cas DELL (entrée du 30/05/2024, {_n(t['r_net'], 2, ' R', True)})** : publication connue de Yahoo le {t['publication'] or 'N/A'}. "
+                + ("Le trade est bien filtré.\n" if ok else "**Le trade n'est pas filtré.**\n")]
+    out += ["**Entrées sans date de publication vérifiée** (non bloquées, version « après ») :\n", "|Zone|Entrées|Sans date vérifiée|", "|---|---|---|",
+            *[f"|{z}|{n}|{k} ({_n(100 * k / n, 0, ' %') if n else 'N/A'})|" for z, n, k in coverage(res)], ""]
+    empty = meta["sans_dates"]
+    out += [f"Yahoo ne donne aucune date sur la période pour {len(empty)} titres sur {meta['titres']}"
+            + (f", dont {sum(t.endswith('.PA') for t in empty)} à Paris" if empty else "") + ". Sur ces titres, la règle n'a donc pas pu jouer, alors que "
+            f"le desk réel, lui, refuserait un GO sans date vérifiée. Une date est jugée absente au-delà de {TROU_JOURS} jours sans publication.\n"]
+    return out
+
+
+def render(meta: dict, res: dict, s: dict, years: list[dict], bench: dict, variants: list[tuple], config: dict,
+           before: tuple[dict, dict]) -> str:
     t, base = res["trades"], meta["capital"]
     e = lambda x: _n(x, 0, " €", True)
     pc = lambda x: _n(x, 1, " %", True)
@@ -346,6 +436,7 @@ def render(meta: dict, res: dict, s: dict, years: list[dict], bench: dict, varia
         f"- Résultat net sur la période : {e(s['resultat'])} ({pc(s['resultat_pct'])}), soit {_n(abs(gap), 1)} points "
         f"{'de plus' if gap > 0 else 'de moins'} que SPY en euros, avec {_n(res['investi_pct'], 0)} % du capital investi en moyenne.",
         f"- Les 5 meilleurs trades apportent {e(sum(best))} ; sans eux, le résultat serait de {e(s['resultat'] - sum(best))}.\n",
+        *earnings_section(res, s, before, config, meta),
         "## Résultats, slippage inclus\n", "|Métrique|Avant frais|Net de frais|", "|---|---|---|",
         f"|Trades clôturés|{len(t)}|{len(t)}|",
         f"|Win rate|{_n(s['win_brut'], 1, ' %')}|{_n(s.get('winrate_pct_net'), 1, ' %')}|",
@@ -390,8 +481,11 @@ def render(meta: dict, res: dict, s: dict, years: list[dict], bench: dict, varia
             f"Ordre de grandeur : ces titres, achetés à parts égales au début, font {pc((bench['watchlist'].iloc[-1] / base - 1) * 100)} "
             f"contre {pc((spy.iloc[-1] / base - 1) * 100)} pour SPY.",
             "- **Une seule période, courte** : trois ans ne couvrent pas un vrai marché baissier prolongé. Les seuils n'ont pas été optimisés ici.",
-            "- **Non simulé** : règle des 10 jours avant résultats (le backtest achète donc parfois la veille d'une publication), lecture graphique, actualités, choix du trader. "
+            "- **Non simulé** : lecture graphique, actualités, choix du trader. "
             "Ces filtres enlèveraient des trades, bons ou mauvais.",
+            "- **Dates de résultats incomplètes en Europe** : la règle des 10 jours est surtout testée aux États-Unis et en Allemagne. À Paris, "
+            "certains trades ont sans doute été pris juste avant une publication inconnue de Yahoo. Aux États-Unis, la date utilisée est celle "
+            "de la publication réelle, supposée connue 10 jours avant.",
             "- **Données actuelles appliquées au passé** : secteurs Yahoo, liste TTF et son taux, frais.",
             "- **Dividendes ignorés** pour la stratégie et le CAC 40, ce qui les pénalise un peu.",
             "- **Bougies journalières** : l'ordre réel entre stop et objectif dans une même séance reste inconnu. "
@@ -418,6 +512,8 @@ def main() -> int:
     run = lambda cfg=config, **k: simulate(d, sigs, cfg, sector, start, **k)
     res = run()
     s = stats(res, config)
+    old = run(earnings=False)
+    before = (old, stats(old, config))
     free = config | {"frais": (config.get("frais") or {}) | {"actif": False}}
     variants = [("**Référence** (0,05 %)", s)] + [(n, stats(r, config)) for n, r in (
         ("Slippage 0 %", run(slippage=0)), ("Slippage 0,10 %", run(slippage=0.10)),
@@ -425,8 +521,9 @@ def main() -> int:
         ("Bougie ambiguë : toujours le stop", run(stop_first=True)), ("Objectif fixe à 3 R", run(target_r=3)))]
     bench = benchmarks(d, raw, start, config["capital"])
     meta = {"releve": market.now_utc(), "debut": start.date().isoformat(), "fin": end.date().isoformat(), "titres": len(tickers),
-            "demandes": len(w["tickers"]), "capital": config["capital"], "signaux": len(sigs)}
-    text = render(meta, res, s, yearly(res, bench, config["capital"]), bench, variants, config)
+            "demandes": len(w["tickers"]), "capital": config["capital"], "signaux": len(sigs),
+            "sans_dates": [t for t in tickers if not any(start.date() <= x <= end.date() for x in raw["resultats"].get(t) or [])]}
+    text = render(meta, res, s, yearly(res, bench, config["capital"]), bench, variants, config, before)
     REPORT.write_text(text, encoding="utf-8")
     if a.trades:
         with open(a.trades, "w", newline="", encoding="utf-8") as fh:

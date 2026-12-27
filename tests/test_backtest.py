@@ -1,5 +1,6 @@
 import re
 import sys
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -14,7 +15,7 @@ import regime
 CFG = {"capital": 10000, "devise": "EUR", "risque_max_par_trade_pct": 1.0, "ratio_rr_min": 2.0, "stop_atr_defaut": 2.0,
        "stop_atr_min": 1.5, "stop_atr_max": 3.0, "position_max_pct": 20.0, "exposition_max_pct": 100.0, "heat_max_pct": 5.0,
        "secteur_alerte_pct": 25.0, "secteur_max_pct": 40.0, "secteur_max_positions": 2, "secteur_risque_max_pct": 2.0,
-       "correlation_alerte": 0.7, "correlation_veto": 0.85, "trades_min_stats": 100,
+       "correlation_alerte": 0.7, "correlation_veto": 0.85, "trades_min_stats": 100, "resultats_alerte_jours": 10,
        "gestion": {"breakeven_actif": True, "breakeven_r": 1.0}}
 FEES = CFG | {"frais": {"actif": True, "courtage_pct": 0.1, "courtage_min": 0, "change_pct": 0.15, "ttf_active": True, "ttf_pct": 0.4}}
 
@@ -83,7 +84,7 @@ def world(**bars):
     feats = {t: pd.DataFrame(b, columns=["Open", "High", "Low", "Close"], index=DAYS[1:1 + len(b)], dtype=float) for t, b in bars.items()}
     return {"feats": feats, "days": DAYS, "close": pd.DataFrame({t: f["Close"] for t, f in feats.items()}).reindex(DAYS).ffill(),
             "fx": {"EUR": pd.Series(1.0, index=DAYS), "USD": pd.Series([0.9, 0.9, 0.8, 0.8, 0.8, 0.8], index=DAYS)},
-            "devise": {t: "EUR" for t in bars}, "corr": {}}
+            "devise": {t: "EUR" for t in bars}, "corr": {}, "resultats": {}}
 
 
 def sig(t, score=80, day=1, **k):
@@ -196,7 +197,47 @@ def test_intervalle_de_confiance():
 def test_rapport_meme_sans_trade():
     r = go(world(A=[(130, 131, 129, 130)]), [sig("A")])
     bench = {k: r["equity"] for k in ("SPY", "SPY dividendes", "CAC 40", "watchlist")}
-    meta = dict(releve="x", debut="2026-01-05", fin="2026-01-12", titres=1, demandes=1, capital=10000, signaux=1)
+    meta = dict(releve="x", debut="2026-01-05", fin="2026-01-12", titres=1, demandes=1, capital=10000, signaux=1, sans_dates=[])
     s = bt.stats(r, CFG)
-    text = bt.render(meta, r, s, bt.yearly(r, bench, 10000), bench, [("Référence", s)], CFG)
+    text = bt.render(meta, r, s, bt.yearly(r, bench, 10000), bench, [("Référence", s)], CFG, (r, s))
     assert "Trop peu de trades" in text and "Biais du survivant" in text and not re.search(r"\bnan\b", text)
+
+
+@pytest.mark.parametrize("publication,entre", [
+    (date(2026, 1, 6), False),   # le jour même
+    (date(2026, 1, 16), False),  # 10 jours pile
+    (date(2026, 1, 17), True),
+    (date(2026, 1, 5), True),    # publiée la veille : la suivante est inconnue
+    (date(2026, 12, 1), True),   # trou de plus de 190 jours
+])
+def test_pas_d_entree_a_dix_jours_ou_moins_des_resultats(publication, entre):
+    d = world(A=[FLAT])
+    d["resultats"] = {"A": [publication]}
+    r = go(d, [sig("A")])
+    assert bool(r["ouverts"]) == entre and len(r["bloques"]) == (not entre)
+    assert go(d, [sig("A")], earnings=False)["ouverts"]  # « avant » : la règle est coupée
+
+
+def test_sans_date_le_trade_passe_mais_il_est_compte():
+    d = world(**{"A": [FLAT], "B.PA": [FLAT], "C.DE": [FLAT]})
+    d["resultats"] = {"A": [date(2026, 2, 20)], "B.PA": [], "C.DE": None}
+    d["corr"] = {(a, b, D[0]): 0.0 for a in d["feats"] for b in d["feats"]}
+    r = go(d, [sig(t) for t in d["feats"]])
+    assert len(r["ouverts"]) == 3
+    assert bt.coverage(r) == [("États-Unis", 1, 0), ("Europe", 2, 2), ("dont Paris", 1, 1), ("dont Allemagne", 1, 1), ("dont Pays-Bas", 0, 0)]
+
+
+def test_comparaison_avant_apres():
+    d = world(A=[(100, 101, 89, 95)], B=[FLAT, (100, 124, 99, 122)])
+    d["resultats"], d["corr"] = {"A": [date(2026, 1, 8)]}, {("A", "B", D[0]): 0.9}
+    s = [sig("A", 90), sig("B", 80)]
+    old, new = go(d, s, earnings=False), go(d, s)
+    diff = {k: [t["ticker"] for t in v] for k, v in bt.compare(old, new).items()}
+    assert diff == {"filtres": ["A"], "deplaces": [], "nouveaux": ["B"]}  # B prend la place libérée
+
+
+def test_publication_convertie_au_fuseau_de_la_place(monkeypatch):
+    idx = pd.DatetimeIndex(["2026-07-13 20:00", "2026-04-14 08:00"], tz="America/New_York")
+    monkeypatch.setattr(bt.yf, "Ticker", lambda t: type("T", (), {"get_earnings_dates": lambda self, limit: pd.DataFrame(index=idx)})())
+    assert bt.earnings_history("ASML.AS") == [date(2026, 4, 14), date(2026, 7, 14)]
+    assert bt.earnings_history("DELL") == [date(2026, 4, 14), date(2026, 7, 13)]
