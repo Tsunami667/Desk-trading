@@ -1,7 +1,7 @@
 """Moteur de risque du desk.
 
   python3 scripts/risk_engine.py heat    # heat, expositions, corrélations 90 j des positions ouvertes
-  python3 scripts/risk_engine.py secteurs   # corrélations 90 j de la watchlist par secteur, et limites
+  python3 scripts/risk_engine.py secteurs AAPL MSFT  # corrélations 90 j par secteur (positions incluses), et limites
   python3 scripts/risk_engine.py perf    # winrate, expectancy, drawdown, Sharpe, Kelly
   python3 scripts/risk_engine.py plan --ticker AAPL --entry 200 --target 224 \\
       [--stop 191 | --support 193 | --stop-atr 1.5] [--tp1 214 --tp1-pct 50] [--sens short]
@@ -169,6 +169,14 @@ def fx_impact(montant: float, risque: float, gain: float, capital: float, choc_p
             "hausse_paire_annulant_le_gain_vise_pct": round(gain / montant * 100, 1) if montant else None}
 
 
+def fundamental_alert(f: dict, sens: str) -> str | None:
+    """Alerte obligatoire pour l'achat d'une valeur Fragile. Elle ne change pas le verdict."""
+    if sens != "long" or f.get("etiquette_fonda") != "Fragile":
+        return None
+    why = f["signaux_fragilite"] or [f"score {f['score_fonda']}/100, points faibles : " + ", ".join(f["criteres_faibles"])]
+    return "FONDAMENTAUX FRAGILES, à citer dans l'avocat du diable : " + " ; ".join(why)
+
+
 def verdict(vetos, reserves) -> str:
     return "VETO" if vetos else "WATCHLIST" if reserves else "GO"
 
@@ -290,7 +298,7 @@ def cmd_heat() -> int:
 
 
 def sector_view(sectors: dict, positions: list[dict], corr, config: dict) -> list[dict]:
-    """Par secteur de la watchlist : corrélations 90 j entre titres et marge restante face aux limites."""
+    """Par secteur : corrélations 90 j entre titres et marge restante face aux limites."""
     cur, capital, out = exposure(positions), config.get("capital"), []
     for s in sorted({v for v in sectors.values() if v}):
         t = [k for k, v in sectors.items() if v == s]
@@ -308,16 +316,15 @@ def sector_view(sectors: dict, positions: list[dict], corr, config: dict) -> lis
     return out
 
 
-def cmd_sectors() -> int:
+def cmd_sectors(tickers: list[str]) -> int:
     import fundamentals
     import indicators as ind
     import journal
     import market
 
     pos = journal.open_positions()
-    watch = json.loads(ind.WATCHLIST.read_text()).get("tickers", [])
     sectors, closes, err = {p["ticker"]: p["secteur"] for p in pos}, {}, {}
-    for t in dict.fromkeys(watch + list(sectors)):
+    for t in dict.fromkeys(tickers + list(sectors)):
         try:
             closes[t] = ind.closes_by_day(t)
             sectors.setdefault(t, fundamentals.fetch(t)["secteur"])
@@ -343,7 +350,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("heat")
-    sub.add_parser("secteurs")
+    sub.add_parser("secteurs").add_argument("tickers", nargs="*", type=str.upper)
     sub.add_parser("perf")
     p = sub.add_parser("plan")
     p.add_argument("--ticker", required=True, type=str.upper)
@@ -358,7 +365,7 @@ def main() -> int:
     g.add_argument("--stop-atr", type=float)
     p.add_argument("--quantite", type=float, help="taille à contrôler (défaut : taille max autorisée)")
     a = parser.parse_args()
-    return {"heat": cmd_heat, "secteurs": cmd_sectors, "perf": cmd_perf, "plan": lambda: cmd_plan(a)}[a.cmd]()
+    return {"heat": cmd_heat, "secteurs": lambda: cmd_sectors(a.tickers), "perf": cmd_perf, "plan": lambda: cmd_plan(a)}[a.cmd]()
 
 
 def cmd_plan(a) -> int:
@@ -395,6 +402,10 @@ def cmd_plan(a) -> int:
     reserves, alertes = market_checks(a.sens, reg, m | {"prochains_resultats": f["prochains_resultats"]},
                                       a.entry, c, date.today())
     r["reserves"] += reserves
+    fragile = fundamental_alert(f, a.sens)
+    if fragile:
+        alertes.insert(0, fragile)
+    r["fondamentaux"] = {k: f[k] for k in ("score_fonda", "etiquette_fonda", "criteres_notes", "forward_pe", "peg")}
 
     perf = performance([x for x in rows if x["statut"] == "CLOS"], c)
     k = perf.get("kelly")

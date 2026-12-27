@@ -1,4 +1,28 @@
 {
-  "indices": ["^FCHI"],
-  "tickers": ["AAPL", "NVDA", "MSFT", "MC.PA", "TTE.PA"]
+  "indices": ["SPY", "QQQ", "IWM", "^VIX", "^TNX", "^FCHI", "^STOXX50E", "EURUSD=X"],
+  "groupes": {
+    "CAC 40": [
+      "AC.PA", "ACA.PA", "AI.PA", "AIR.PA", "BN.PA", "BNP.PA", "BVI.PA", "CA.PA", "CAP.PA", "CS.PA",
+      "DG.PA", "DSY.PA", "EL.PA", "EN.PA", "ENGI.PA", "ENX.PA", "ERF.PA", "FGR.PA", "GLE.PA", "HO.PA",
+      "KER.PA", "LR.PA", "MC.PA", "ML.PA", "OR.PA", "ORA.PA", "PUB.PA", "RI.PA", "RMS.PA", "RNO.PA",
+      "SAF.PA", "SAN.PA", "SGO.PA", "STLAP.PA", "STMPA.PA", "SU.PA", "TTE.PA", "URW.PA", "VIE.PA", "MT.AS"
+    ],
+    "US tech": [
+      "AAPL", "MSFT", "NVDA", "AVGO", "AMD", "ORCL", "CRM", "ADBE", "NOW", "INTU",
+      "CSCO", "QCOM", "TXN", "AMAT", "LRCX", "MU", "KLAC", "PANW", "CRWD", "PLTR",
+      "ANET", "INTC"
+    ],
+    "US large caps": [
+      "GOOGL", "AMZN", "META", "TSLA", "NFLX", "JPM", "V", "MA", "BAC", "GS",
+      "LLY", "UNH", "JNJ", "ABBV", "MRK", "WMT", "COST", "PG", "KO", "HD",
+      "MCD", "XOM", "CVX", "CAT", "GE", "BA", "HON"
+    ]
+  },
+  "filtre": {
+    "template_min": 6,
+    "liquidite_min_millions": 10,
+    "top_min": 5,
+    "top_max": 8,
+    "score_min_au_dela_du_top_min": 70
+  }
 }

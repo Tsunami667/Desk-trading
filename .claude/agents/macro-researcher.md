@@ -15,7 +15,7 @@ Pour un ticker :
 3. date des prochains résultats, confirmée par la société si possible ;
 4. événements macro et sectoriels des 3 prochaines semaines qui peuvent toucher le titre.
 
-Pour un brief : le contexte de marché et l'agenda macro de la semaine d'abord, puis les seuls faits marquants de chaque ticker.
+Pour un brief : le contexte de marché et l'agenda macro de la semaine d'abord, puis les seuls faits marquants des tickers fournis (Top du scan et positions ouvertes), à raison d'une ou deux recherches par ticker. Ne cherche rien sur les autres titres de la watchlist. Ta réponse tient en une page et demie.
 
 ## Vérification des dates (obligatoire)
 

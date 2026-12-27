@@ -1,21 +1,19 @@
 """Indicateurs techniques et quantitatifs, en JSON (chiffres factuels uniquement).
 
   python3 scripts/indicators.py AAPL MC.PA
-  python3 scripts/indicators.py --watchlist
+
+Pour toute la watchlist : scripts/scan.py, qui ne détaille que les meilleurs setups.
 
 Les horizons sont en séances : 1M = 21, 3M = 63, 6M = 126, 12M / 52 semaines = 252.
 """
 import argparse
 import json
 import sys
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 import market
-
-WATCHLIST = Path(__file__).resolve().parent.parent / "data" / "watchlist.json"
 
 
 def sma(close: pd.Series, n: int) -> pd.Series:
@@ -202,13 +200,14 @@ def metrics(ticker: str) -> dict:
         "plus_haut_52s": _r(df["High"].tail(252).max(), 4),
         "plus_bas_52s": _r(df["Low"].tail(252).min(), 4),
     }
-    if ticker[0] != "^":
-        b = market.benchmark(ticker)
+    if not market.is_index(ticker):
+        b, *others = market.benchmarks(ticker)
         c, bc = closes_by_day(ticker), closes_by_day(b)
         mans = mansfield(c, bc)
         out |= {
             "benchmark": b,
             "rs_mansfield": _r(mans),
+            "rs_mansfield_autres": {x: _r(mansfield(c, closes_by_day(x))) for x in others if x != ticker},
             **{f"rs_{k}": _r(relative_strength(c, bc, n), 3) for k, n in (("1m", 21), ("3m", 63), ("6m", 126))},
             "momentum": momentum(close),
             "template_tendance": trend_template(df, mans),
@@ -219,15 +218,10 @@ def metrics(ticker: str) -> dict:
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("tickers", nargs="*")
-    p.add_argument("--watchlist", action="store_true", help="ajoute les indices et tickers de data/watchlist.json")
+    p.add_argument("tickers", nargs="+")
     a = p.parse_args()
-    w = json.loads(WATCHLIST.read_text())
-    tickers = [t.upper() for t in a.tickers]
-    if a.watchlist:
-        tickers += w.get("indices", []) + w.get("tickers", [])
-    if not tickers:
-        p.error("indique au moins un ticker ou --watchlist")
+    tickers, universe = [t.upper() for t in a.tickers], market.watchlist()["tickers"]
+    market.preload([t for t in universe if t not in tickers])
     res, err, closes = [], {}, {}
     for t in dict.fromkeys(tickers):
         try:
@@ -235,16 +229,18 @@ def main() -> int:
         except Exception as e:
             err[t] = f"{type(e).__name__}: {e}"
     # Le classement se fait toujours face à la watchlist, même pour un seul ticker demandé.
-    for t in dict.fromkeys(w.get("tickers", []) + [r["ticker"] for r in res if r["ticker"][0] != "^"]):
+    absents = 0
+    for t in dict.fromkeys(universe + [r["ticker"] for r in res if not market.is_index(r["ticker"])]):
         try:
             closes[t] = market.load(t)["df"]["Close"]
-        except Exception as e:
-            err.setdefault(t, f"{type(e).__name__}: {e}")
+        except Exception:
+            absents += 1
     ranks = cross_section(closes) if closes else {}
     for r in res:
         if "momentum" in r:
             r["momentum"]["classement_watchlist"] = ranks.get(r["ticker"])
-    print(json.dumps({"source": "Yahoo Finance", "releve_a": market.now_utc(), "resultats": res, "erreurs": err}, ensure_ascii=False, indent=1))
+    print(json.dumps({"source": "Yahoo Finance", "releve_a": market.now_utc(), "resultats": res, "erreurs": err,
+                      "watchlist_sans_donnees": absents}, ensure_ascii=False, indent=1))
     return 0 if res else 1
 
 

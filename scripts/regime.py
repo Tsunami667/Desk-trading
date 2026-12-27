@@ -5,6 +5,8 @@
 FAVORABLE   : SPY et QQQ au-dessus de leurs MM50 et MM200, et VIX < 20
 DEFAVORABLE : SPY sous sa MM200, ou VIX >= 30
 NEUTRE      : tout le reste
+
+`contexte` décrit IWM, les indices européens, le 10 ans US et l'EUR/USD ; il ne change pas le régime.
 """
 import json
 import sys
@@ -23,6 +25,20 @@ def classify(spy: dict, qqq: dict, vix: float) -> str:
     return "NEUTRE"
 
 
+def context() -> dict:
+    out = {}
+    for t in ("IWM", "^FCHI", "^STOXX50E", "^TNX", "EURUSD=X"):
+        try:
+            c = market.load(t)["df"]["Close"]
+        except Exception:
+            out[t] = None  # information secondaire : son absence ne bloque pas le régime
+            continue
+        p = float(c.iloc[-1])
+        out[t] = {"cloture": round(p, 4 if t.endswith("=X") else 2), "var_5j_pct": round((p / float(c.iloc[-6]) - 1) * 100, 2),
+                  "sup_mm50": bool(p > ind.sma(c, 50).iloc[-1]), "sup_mm200": bool(p > ind.sma(c, 200).iloc[-1])}
+    return out
+
+
 def compute() -> dict:
     b = {}
     for t in ("SPY", "QQQ"):
@@ -37,7 +53,8 @@ def compute() -> dict:
     r = classify(b["SPY"], b["QQQ"], vix)
     return {"source": "Yahoo Finance", "releve_a": market.now_utc(), "regime": r, "biais_haussier_valide": r != "DEFAVORABLE", **b,
             "VIX": {"date_barre": v.index[-1].date().isoformat(), "niveau": round(vix, 2),
-                    "var_5j_pct": round((vix / float(v.iloc[-6]) - 1) * 100, 2)}}
+                    "var_5j_pct": round((vix / float(v.iloc[-6]) - 1) * 100, 2)},
+            "contexte": context()}
 
 
 if __name__ == "__main__":

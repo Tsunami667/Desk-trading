@@ -11,8 +11,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import fundamentals
 import indicators as ind
 import journal
+import market
 import regime
 import risk_engine as risk
+import scan
 
 CFG = {"capital": 10000, "devise": "EUR", "risque_max_par_trade_pct": 1.0, "ratio_rr_min": 2.0,
        "stop_atr_defaut": 2.0, "stop_atr_min": 1.5, "stop_atr_max": 3.0, "position_max_pct": 20.0,
@@ -278,3 +280,103 @@ def test_conditions_de_marche():
     assert "DEFAVORABLE" in chk("long", "DEFAVORABLE")[0]
     assert "résultats" in chk("long", "FAVORABLE", prochains_resultats="2026-01-10")[0]
     assert len(chk("short", "FAVORABLE")) == 1
+
+
+def test_benchmarks_locaux():
+    assert market.benchmarks("MC.PA") == ["^FCHI", "^STOXX50E"]
+    assert market.benchmarks("AAPL") == ["SPY", "QQQ", "IWM"]
+    assert market.is_index("EURUSD=X") and market.is_index("^TNX") and not market.is_index("SPY")
+
+
+def row(t, tpl=8, rs=10.0, mom=50.0, vol=1e6, **k):
+    return {"ticker": t, "devise": "USD", "cloture": 100.0, "volume_moyen_20j": vol, "volume_relatif_20j": 1.0,
+            "rs_mansfield": rs, "rsi14": 60.0, "macd_histogramme_en_hausse": True, "atr14": 2.0, "mm20": 99.0,
+            "mm50": 95.0, "plus_haut_20j": 105.0, "plus_haut_52s": 110.0,
+            "momentum": {"classement_watchlist": {"rang": 1, "score": mom}},
+            "compression": {"atr_comprime": False, "bollinger_squeeze": False},
+            "template_tendance": {"score": f"{tpl}/8", "criteres": {"prix_sup_mm200": True}}} | k
+
+
+F = {"template_min": 6, "liquidite_min_millions": 10, "top_min": 2, "top_max": 3, "score_min_au_dela_du_top_min": 70}
+
+
+def test_entonnoir():
+    top, rows = scan.rank([row("A", rs=30), row("B", rs=20), row("C", 6, rs=1, mom=10), row("D", 5), row("E", vol=1e4)], F)
+    assert [m["ticker"] for m in top] == ["A", "B"]  # C éligible, mais sous 70 au-delà du top_min
+    assert {m["ticker"]: m["exclu"] for m in rows} == {"A": None, "B": None, "C": None, "D": "template", "E": "liquidité"}
+    assert top[0]["score"] == 40 + 25 + 7.5 + 10
+
+
+def test_entonnoir_historique_court():
+    m = row("N", momentum={"classement_watchlist": None}, rs_mansfield=None,
+            template_tendance={"score": None, "criteres": {}})
+    top, rows = scan.rank([m], F)
+    assert top == [] and rows[0]["exclu"] == "historique" and rows[0]["score"] is None
+
+
+def test_fraicheur_du_scan():
+    t = lambda s: pd.Timestamp(s, tz="UTC")
+    assert not scan.close_between(t("2026-12-25 21:30"), t("2026-12-27 15:00"))  # vendredi soir -> dimanche
+    assert scan.close_between(t("2026-12-28 10:00"), t("2026-12-28 17:00"))  # clôture de Paris
+    assert not scan.close_between(t("2026-12-28 21:30"), t("2026-12-29 08:00"))
+    assert scan.close_between(t("2026-07-06 16:00"), t("2026-07-06 20:20"))  # clôture US en été
+
+
+SAIN = {"revenueGrowth": 0.2, "earningsGrowth": 0.3, "operatingMargins": 0.25, "returnOnEquity": 0.3,
+        "debtToEquity": 50, "freeCashflow": 5e9, "forwardPE": 25.0, "trailingPegRatio": 1.4}
+
+
+def note(**k):
+    return fundamentals.quality(fundamentals.extract(SAIN | k))
+
+
+def test_qualite_etiquettes():
+    assert (note()["score_fonda"], note()["etiquette_fonda"]) == (100, "Leader Quality")
+    mid = note(revenueGrowth=0.02, earningsGrowth=0.01, operatingMargins=0.08, returnOnEquity=0.1)
+    assert (mid["score_fonda"], mid["etiquette_fonda"]) == (67, "Correct")
+    bad = note(revenueGrowth=-0.02, earningsGrowth=-0.05, operatingMargins=0.02, returnOnEquity=0.03)
+    assert (bad["score_fonda"], bad["etiquette_fonda"]) == (33, "Fragile") and not bad["signaux_fragilite"]
+
+
+@pytest.mark.parametrize("k,motif", [({"debtToEquity": 350}, "dette"), ({"earningsGrowth": -0.4}, "bénéfices"),
+                                     ({"operatingMargins": -0.1}, "marge")])
+def test_signal_de_fragilite_prime_sur_le_score(k, motif):
+    q = note(**k)
+    assert q["score_fonda"] >= 75 and q["etiquette_fonda"] == "Fragile" and motif in q["signaux_fragilite"][0]
+
+
+def test_dette_couverte_par_le_free_cash_flow():
+    assert note(debtToEquity=355, totalDebt=20e9)["signaux_fragilite"] == []  # 4 ans de FCF
+    assert note(debtToEquity=355, totalDebt=40e9)["etiquette_fonda"] == "Fragile"
+
+
+def test_champ_manquant_non_penalise():
+    q = note(debtToEquity=None, freeCashflow=None)
+    assert (q["score_fonda"], q["etiquette_fonda"], q["criteres_notes"]) == (100, "Leader Quality", "4/6")
+    q = note(debtToEquity=None, freeCashflow=None, returnOnEquity=float("nan"))
+    assert q["score_fonda"] is None and q["etiquette_fonda"] is None
+    vide = fundamentals.extract({})
+    assert fundamentals.quality(vide)["etiquette_fonda"] is None and len(vide["champs_manquants"]) == len(fundamentals.FIELDS)
+
+
+def test_valorisation_hors_score_et_repli_peg():
+    f = fundamentals.extract(SAIN)
+    assert f["peg"] == 1.4 and f["free_cash_flow"] == "positif"
+    assert note(forwardPE=300)["score_fonda"] == 100
+    assert fundamentals.extract(SAIN | {"freeCashflow": -1e6})["free_cash_flow"] == "négatif"
+
+
+def test_banques_sans_dette_ni_fcf():
+    f = fundamentals.extract(SAIN | {"debtToEquity": 900, "freeCashflow": -1e9})
+    assert fundamentals.quality(f, "Banks - Regional")["etiquette_fonda"] == "Leader Quality"
+    assert fundamentals.quality(f, "Software")["etiquette_fonda"] == "Fragile"
+
+
+def test_alerte_fragile():
+    f = note(debtToEquity=350)
+    assert "dette" in risk.fundamental_alert(f, "long")
+    assert risk.fundamental_alert(f, "short") is None and risk.fundamental_alert(note(), "long") is None
+
+
+def test_cellules_fonda_vides():
+    assert scan.quality_cell({}) is None and scan.fonda_cells({})[:3] == [None, None, "N/A / N/A"]

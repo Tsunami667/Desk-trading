@@ -1,6 +1,8 @@
 """Accès aux données de marché (yfinance)."""
+import json
 import logging
 import re
+import time
 from functools import lru_cache
 from pathlib import Path
 
@@ -8,15 +10,93 @@ import pandas as pd
 import yfinance as yf
 
 logging.getLogger("yfinance").setLevel(logging.CRITICAL)
-PRICES = Path(__file__).resolve().parent.parent / "data" / "prices"
+DATA = Path(__file__).resolve().parent.parent / "data"
+PRICES, WATCHLIST = DATA / "prices", DATA / "watchlist.json"
+COLS = ["Open", "High", "Low", "Close", "Volume"]
 
 
-# Benchmark de force relative selon la place de cotation (suffixe Yahoo).
-BENCHMARKS = {".PA": "^FCHI", ".DE": "^GDAXI", ".AS": "^AEX", ".L": "^FTSE", ".MI": "FTSEMIB.MI", ".SW": "^SSMI"}
+# Suffixe Yahoo : (indice local, fuseau, heure de clôture, devise). Sans suffixe : États-Unis.
+US = ("SPY", "America/New_York", "16:00", "USD")
+PLACES = {
+    ".PA": ("^FCHI", "Europe/Paris", "17:35", "EUR"),
+    ".AS": ("^AEX", "Europe/Amsterdam", "17:35", "EUR"),
+    ".DE": ("^GDAXI", "Europe/Berlin", "17:35", "EUR"),
+    ".MI": ("FTSEMIB.MI", "Europe/Rome", "17:35", "EUR"),
+    ".SW": ("^SSMI", "Europe/Zurich", "17:30", "CHF"),
+    ".L": ("^FTSE", "Europe/London", "16:35", "GBp"),
+}
+INDICES_EUROPE = {"^FCHI": ".PA", "^STOXX50E": ".DE", "^AEX": ".AS", "^GDAXI": ".DE", "^SSMI": ".SW", "^FTSE": ".L"}
+_BATCH: dict[str, dict] = {}
 
 
-def benchmark(ticker: str) -> str:
-    return next((b for s, b in BENCHMARKS.items() if ticker.endswith(s)), "SPY")
+def place(ticker: str) -> tuple:
+    suffix = INDICES_EUROPE.get(ticker) or next((s for s in PLACES if ticker.endswith(s)), None)
+    return PLACES.get(suffix, US)
+
+
+def is_index(ticker: str) -> bool:
+    """Indices, taux et changes : ni force relative, ni template, ni fondamentaux."""
+    return ticker.startswith("^") or ticker.endswith("=X")
+
+
+def benchmarks(ticker: str) -> list[str]:
+    """Indice local d'abord (il sert au template), puis indices de comparaison."""
+    local = place(ticker)[0]
+    return [local, "QQQ", "IWM"] if local == "SPY" else [local, "^STOXX50E"]
+
+
+def watchlist() -> dict:
+    w = json.loads(WATCHLIST.read_text())
+    groups = w.get("groupes", {})
+    return {"indices": w.get("indices", []), "groupes": groups, "filtre": w.get("filtre", {}),
+            "tickers": list(dict.fromkeys(t for g in groups.values() for t in g))}
+
+
+def preload(tickers: list[str], chunk: int = 50, tries: int = 3) -> list[str]:
+    """Télécharge en lots les tickers et leurs benchmarks ; `load` les sert ensuite sans réseau.
+
+    Renvoie les tickers restés sans données après `tries` passages.
+    """
+    todo = {b for t in tickers if not is_index(t) for b in benchmarks(t)} | set(tickers)
+    todo = sorted(todo - _BATCH.keys())
+    for attempt in range(tries):
+        if not todo:
+            break
+        if attempt:
+            time.sleep(5 * attempt)
+        for i in range(0, len(todo), chunk):
+            part = todo[i:i + chunk]
+            d = yf.download(part, period="2y", auto_adjust=False, group_by="ticker", threads=4, progress=False)
+            for t in part:
+                if t not in d.columns.get_level_values(0):
+                    continue
+                df = d[t][COLS].dropna()
+                if not df.empty:
+                    _BATCH[t] = _batch_entry(t, df)
+        todo = [t for t in todo if t not in _BATCH]
+    return todo
+
+
+def _batch_entry(ticker: str, df: pd.DataFrame) -> dict:
+    _, tz, close, devise = place(ticker)
+    df = df.set_axis(df.index.tz_localize(tz) if df.index.tz is None else df.index.tz_convert(tz))
+    now, last = pd.Timestamp.now(tz=tz), float(df["Close"].iloc[-1])
+    in_session = df.index[-1].date() == now.date() and now < pd.Timestamp(f"{now.date()} {close}", tz=tz)
+    if in_session and len(df) > 1:
+        df = df.iloc[:-1]
+    return {"df": df, "dernier_prix": last, "horodatage_prix": None, "seance_en_cours": in_session,
+            "devise": None if is_index(ticker) else devise, "age_jours": (now.date() - df.index[-1].date()).days,
+            "handle": yf.Ticker(ticker)}
+
+
+def quote_time(ticker: str) -> str | None:
+    """Horodatage du dernier cours, absent des téléchargements en lot."""
+    try:
+        t = yf.Ticker(ticker)
+        t.history(period="5d")
+        return _stamp((t.history_metadata or {}).get("regularMarketTime"))
+    except Exception:
+        return None
 
 
 def by_day(close: pd.Series) -> pd.Series:
@@ -44,13 +124,15 @@ def load(ticker: str) -> dict:
     niveaux correspondent à ceux affichés par un broker. La barre de la séance
     en cours est exclue : son volume et son range partiels fausseraient tout.
     """
+    if ticker in _BATCH:
+        return _BATCH[ticker]
     if not re.fullmatch(r"[A-Z0-9.^=-]+", ticker):
         raise ValueError(f"ticker invalide : {ticker!r}")
     t = yf.Ticker(ticker)
     df = t.history(period="2y", auto_adjust=False)
     if df.empty or "Close" not in df:
         raise ValueError(f"aucune donnée pour {ticker}")
-    df = df[["Open", "High", "Low", "Close", "Volume"]].dropna()
+    df = df[COLS].dropna()
     meta = t.history_metadata or {}
     last_price = float(df["Close"].iloc[-1])
 

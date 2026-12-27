@@ -1,0 +1,57 @@
+name: Scan quotidien
+
+# GitHub planifie en UTC. Les deux horaires couvrent 22h30 à Paris en été (20:30 UTC) et en hiver
+# (21:30 UTC) ; l'étape « saison » ne laisse passer que celui de la saison en cours.
+on:
+  schedule:
+    - cron: "30 20 * * 1-5"
+    - cron: "30 21 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: scan-quotidien
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Vérifier la saison
+        id: saison
+        env:
+          CRON: ${{ github.event.schedule }}
+        run: |
+          case "$CRON/$(TZ=Europe/Paris date +%z)" in
+            /*|"30 20 * * 1-5/+0200"|"30 21 * * 1-5/+0100") echo "ok=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "Horaire de l'autre saison : rien à faire." ;;
+          esac
+
+      - uses: actions/checkout@v7
+        if: steps.saison.outputs.ok == 'true'
+
+      - uses: actions/setup-python@v7
+        if: steps.saison.outputs.ok == 'true'
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Scanner la watchlist
+        if: steps.saison.outputs.ok == 'true'
+        run: |
+          pip install --quiet -r requirements.txt
+          python scripts/scan.py | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+
+      - name: Enregistrer le résultat
+        if: steps.saison.outputs.ok == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/last_scan.md
+          git diff --cached --quiet && exit 0
+          git commit -m "Scan du $(TZ=Europe/Paris date +%F)"
+          git pull --rebase
+          git push

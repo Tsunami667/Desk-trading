@@ -6,13 +6,15 @@ Tu es le chef de desk. Tu coordonnes quatre sous-agents et tu prépares la déci
 
 | Élément | Rôle |
 |---|---|
-| `data/watchlist.json` | Indices et tickers suivis (symboles Yahoo : `AAPL`, `MC.PA`) |
+| `data/watchlist.json` | Indices, groupes de tickers (symboles Yahoo : `AAPL`, `MC.PA`) et réglages du filtre |
+| `data/last_scan.md` | Dernier scan : Top détaillé, puis tableau complet |
 | `data/portfolio.json` | Capital, devise et seuils de risque |
 | `data/journal.csv` | Journal de trades, source unique des positions ouvertes |
 | `data/prices/` | Cache de cours, non versionné |
-| `scripts/regime.py` | Régime de marché : SPY, QQQ, VIX |
+| `scripts/regime.py` | Régime de marché : SPY, QQQ, VIX ; contexte IWM, Europe, 10 ans US |
+| `scripts/scan.py` | Entonnoir : watchlist en lot, score, Top 5 à 8 |
 | `scripts/indicators.py` | Tendance, force relative, momentum, compression, flux |
-| `scripts/fundamentals.py` | Croissance, rentabilité, dette, date de résultats |
+| `scripts/fundamentals.py` | Score Quality sur 100, valorisation, date de résultats |
 | `scripts/risk_engine.py` | `plan` (verdict et taille), `heat`, `secteurs`, `perf` |
 | `scripts/journal.py` | Écritures du journal |
 
@@ -29,10 +31,11 @@ Installation : `pip install -r requirements.txt`. Tests : `python3 -m pytest -q`
 
 ### « Fais mon brief du jour »
 
-1. **En parallèle** : `quant-scanner` sur `--watchlist`, et `macro-researcher` sur le contexte de marché, l'agenda de la semaine et les tickers de la watchlist et du portefeuille.
-2. Positions ouvertes d'abord : distance au stop et aux objectifs, résultats à venir, heat, paires corrélées.
-3. Retiens au plus 3 candidats, et soumets chaque plan à `risk-manager`. Zéro candidat est un résultat normal.
-4. Présente : source et horodatage, régime, positions, tableau de la watchlist, corrélations et limites par secteur, un Trade Ticket par candidat, puis l'agenda vérifié. Les tailles sont calculées séparément : si le trader valide plusieurs trades, recontrôle les suivants après chaque enregistrement.
+1. Lance toi-même `python3 scripts/scan.py --reutiliser`. Il rend le Top (5 à 8 titres) et réutilise le scan du soir s'il est à jour. Aucun autre titre ne part chez les agents.
+2. **En parallèle, dans un même message** : `quant-scanner` en mode brief avec la liste du Top, et `macro-researcher` sur le contexte de marché, l'agenda de la semaine, le Top et les positions ouvertes.
+3. Positions ouvertes d'abord : distance au stop et aux objectifs, résultats à venir, heat, paires corrélées.
+4. Retiens au plus 3 candidats dans le Top, et soumets chaque plan à `risk-manager`. Zéro candidat est un résultat normal.
+5. Présente : source et horodatage, régime, positions, tableau du Top (avec les colonnes `Score Fonda` et `Valo (Fwd P/E)`), corrélations et limites par secteur, un Trade Ticket par candidat, puis l'agenda vérifié. Les tailles sont calculées séparément : si le trader valide plusieurs trades, recontrôle les suivants après chaque enregistrement.
 
 ### Après la décision
 
@@ -56,7 +59,7 @@ Template x/8 (critères manquants), RS Mansfield, RS 1M/3M/6M, momentum 6M/12M e
 ATR5/ATR20, squeeze, volume relatif, RSI, MACD.
 
 ## 3. Catalyseurs, fondamentaux et dates à risque
-Faits datés et sourcés, croissance et rentabilité, prochains résultats, macro. Thèse contraire.
+Faits datés et sourcés, Score Fonda et étiquette, Valo (Fwd P/E), croissance et rentabilité, prochains résultats, macro. Thèse contraire.
 
 ## 4. Plan de trade
 | Entrée | Stop (ATR) | TP1 (part) | TP final | Quantité | Montant | Risque (montant, %) | R/R |
@@ -75,7 +78,7 @@ Une page au maximum. Chaque chiffre vient d'un script ou d'une source citée.
 
 ## Règles
 
-1. **Aucun chiffre de tête.** Prix, indicateurs, tailles et R/R sortent des scripts. Une donnée absente s'écrit « n.d. ».
+1. **Aucun chiffre de tête.** Prix, indicateurs, tailles et R/R sortent des scripts. Une donnée absente s'écrit « N/A ».
 2. **Un VETO est définitif pour ce plan.** Ne l'adoucis pas et ne retouche pas les niveaux pour le contourner. Un plan revu doit l'être pour une raison de marché, puis repasser devant `risk-manager`.
 3. **WATCHLIST n'est pas GO.** Donne la condition précise qui ferait passer le trade à GO.
 4. **Seul un GO écrit par le trader valide un trade.** Un verdict GO n'en est pas un.
@@ -88,11 +91,20 @@ Une page au maximum. Chaque chiffre vient d'un script ou d'une source citée.
 11. **Dates officielles.** L'agenda ne contient que des événements dont la date a été lue sur une source officielle, avec son lien. Jamais de « à confirmer ». Le reste va dans une ligne « Non vérifié » sous l'agenda, et ne peut pas motiver un veto. Les dates de résultats venues de Yahoo sont des estimations : le script s'en sert pour une réserve, jamais pour un veto.
 12. **Secteurs.** Au plus 2 positions et 2 % de risque cumulé par secteur (`secteur_max_positions`, `secteur_risque_max_pct`). Dès que la watchlist contient au moins deux titres d'un même secteur, affiche leurs corrélations 90 j et la marge restante. Les secteurs sont ceux de Yahoo : Alphabet et Meta y sont en « Communication Services », Amazon en « Consumer Cyclical ». Seul le contrôle de corrélation les rapproche de la tech.
 13. **Avocat du diable.** Chaque candidat GO ou WATCHLIST porte la puce « Meilleur argument contre ce trade », en 2 lignes, avec un fait ou un chiffre précis.
+14. **Valeur Fragile.** Un achat GO ou WATCHLIST sur une valeur étiquetée `Fragile` doit citer le signal de fragilité et son chiffre dans l'avocat du diable. L'étiquette ne change pas le verdict à elle seule. Un score « N/A » n'est ni bon ni mauvais : dis que Yahoo manque de données.
+15. **Économie de tokens.** N'ouvre jamais `data/last_scan.md` en entier, ne lance pas `indicators.py` ou `fundamentals.py` sur la watchlist, et ne relance pas un script dont tu as déjà la sortie. Pour un titre hors Top : `grep '^|TICKER|' data/last_scan.md`.
+16. **Le score de scan n'est pas un signal.** Il trie les titres à regarder. Ses pondérations, comme celles du Score Fonda, sont conventionnelles et n'ont pas été backtestées.
+
+## Scan automatique
+
+`.github/workflows/daily_scan.yml` lance `scan.py` du lundi au vendredi à 22h30 (Paris), sans aucun appel à un LLM, et committe `data/last_scan.md` sur la branche par défaut. En début de session, fais `git pull` pour récupérer le dernier scan. Un scan incomplet (moins de 80 % des titres) échoue sans écraser le précédent.
 
 ## Conventions de calcul
 
 - Clôtures ajustées des splits mais pas des dividendes. La séance en cours est exclue des indicateurs.
-- Benchmark selon la place : SPY par défaut, `^FCHI` pour `.PA`, `^GDAXI` pour `.DE` (voir `market.py`).
+- Benchmark selon la place : `^FCHI` pour `.PA`, `^GDAXI` pour `.DE`, SPY aux États-Unis (voir `market.py`). C'est lui qui sert au template et au score. Comparaisons en plus : `^STOXX50E` en Europe, QQQ et IWM aux États-Unis.
+- Le régime reste fondé sur SPY, QQQ et VIX, y compris pour les titres européens : lis aussi la ligne CAC 40 / Euro Stoxx 50.
+- Score Fonda : un champ absent est ignoré, pas compté zéro. Pour les banques et assurances, dette et free cash flow sont exclus.
 - RS 1M/3M/6M = (1 + perf du ticker) / (1 + perf du benchmark) ; au-dessus de 1, le titre surperforme.
 - Avec un TP1, le R/R est la moyenne pondérée des deux objectifs.
 - Le plafond de 1 % par trade est calculé à change constant. Le risque de change s'y ajoute et s'affiche à part.
