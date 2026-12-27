@@ -1,5 +1,5 @@
 {
-  "capital": null,
+  "capital": 10000,
   "devise": "EUR",
   "risque_max_par_trade_pct": 1.0,
   "heat_max_pct": 5.0,

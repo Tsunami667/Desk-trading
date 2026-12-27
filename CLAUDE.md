@@ -78,7 +78,8 @@ Une page au maximum. Chaque chiffre vient d'un script ou d'une source citée.
 5. **Ne change les seuils de `data/portfolio.json` qu'à la demande du trader.** Si `capital` vaut `null`, demande-le.
 6. **Biais haussier** : non validé en régime DEFAVORABLE. En régime NEUTRE, signale-le.
 7. **Statistiques** : sous 100 trades clos, rappelle qu'elles ne sont pas significatives. Kelly ne sert jamais à dépasser 1 % par trade.
-8. **Données personnelles** : le capital et le journal sont confidentiels. Avant tout commit de `data/portfolio.json` ou `data/journal.csv`, vérifie que le dépôt GitHub est privé. S'il est public, ne pousse pas et préviens le trader. S'il est privé, propose le commit après chaque écriture : une session cloud ne conserve rien d'autre.
+8. **Paper trading, dépôt public.** Le capital de 10 000 € est fictif. Après chaque écriture du journal, committe et pousse `data/journal.csv` : une session cloud ne conserve rien d'autre. Présente toujours les trades comme simulés.
+9. **Passage au réel.** Si le trader donne son vrai capital ou des ordres réellement exécutés, ne pousse ni `data/portfolio.json` ni `data/journal.csv` tant que le dépôt GitHub est public, sauf s'il l'accepte explicitement. Préviens-le, et propose de repartir d'un journal vide pour ne pas mélanger les statistiques.
 
 ## Conventions de calcul
 
