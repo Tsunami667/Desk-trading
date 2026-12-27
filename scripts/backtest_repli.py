@@ -177,7 +177,7 @@ eur = lambda x: _n(x, 0, " €", True)
 
 def render(m: dict) -> str:
     s, k, res, brk = m["repli"], m["cassure"], m["res"], m["res_cassure"]
-    row = lambda name, z, inv: (f"|{name}|{z['trades_clos']}|{pct(z.get('winrate_net_pct'))}|{_n(z.get('profit_factor_net'))}|{bt._ci(z['r_net'], z['ic'])}|{pct(z['dd_pct'])}|"
+    row = lambda name, z, inv: (f"|{name}|{z['trades_clos']}|{pct(z['winrate_pct_net'])}|{_n(z.get('profit_factor_net'))}|{bt._ci(z['r_net'], z['ic'])}|{pct(z['dd_pct'])}|"
                                 f"{eur(z['resultat'])}|{pct(z['resultat_pct'], True)}|{_n(inv, 0)} %|")
     passive = lambda name, x: f"|{name}|-|-|-|-|{pct(bt.drawdown(x, x.iloc[0])[1])}|{eur(x.iloc[-1] - m['capital'])}|{pct((x.iloc[-1] / m['capital'] - 1) * 100, True)}|100 %|"
     b = m["bench"]
@@ -216,6 +216,8 @@ def render(m: dict) -> str:
     out += [f"\nGain moyen {_n(r[r > 0].mean(), 2, ' R', True)}, perte moyenne {_n(r[r < 0].mean(), 2, ' R', True)}, pire trade {_n(r.min(), 2, ' R', True)}. "
             f"Avant frais (slippage compris) : R moyen {_n(np.mean([x['r_multiple'] for x in res['trades']]), 2, ' R', True)}. Frais : {_n(sum(x['frais'] for x in res['trades']), 0)} €. "
             f"Les 5 meilleurs trades apportent {eur(top)}. Positions encore ouvertes à la fin : {len(res['ouverts'])} ({eur(res['latent'])} latents).",
+            f"\n**Où part l'argent** : avant tout coût, les mêmes trades font {eur(m['brut'][1])}, soit {bt._ci(np.mean(m['brut'][0]), bt.confidence(m['brut'][0]))}. "
+            f"Slippage et frais coûtent {_n(m['brut'][1] - sum(x['pnl_net'] for x in res['trades']), 0)} €.\n",
             f"Taille des achats : {_n(np.median([x['part_volume'] for x in res['trades']]), 2)} % du volume quotidien moyen en médiane, {_n(max(x['part_volume'] for x in res['trades']), 2)} % au maximum.\n",
             "|Année de sortie|Trades|R moyen net|Résultat net (latent compris)|", "|---|---|---|---|"]
     prev = m["capital"]
@@ -264,7 +266,9 @@ def main() -> int:
     brk = bt.simulate(d, old, free, sector, start)
     s, k = bt.stats(res, free), bt.stats(brk, free)
     bought = res["trades"] + [{"signal": p["signal"], "publication": p["publication"]} for p in res["ouverts"]]
-    text = render({"releve": market.now_utc(), "debut": start.date(), "fin": end.date(), "titres": len(tickers), "capital": config["capital"], "signaux": len(sigs),
+    gross = ([(t["niveau_sortie"] - t["ouverture"]) / (t["entree"] - t["stop_initial"]) for t in res["trades"]],
+             sum((t["niveau_sortie"] - t["ouverture"]) * t["quantite"] for t in res["trades"]))
+    text = render({"brut": gross, "releve": market.now_utc(), "debut": start.date(), "fin": end.date(), "titres": len(tickers), "capital": config["capital"], "signaux": len(sigs),
                    "repli": s, "cassure": k, "res": res, "res_cassure": brk, "semaines": week_ci(res["trades"]), "bench": bt.benchmarks(d, raw, start, config["capital"], f),
                    "ecart": bt.gap_ci([t["r_net"] for t in res["trades"]], [t["r_net"] for t in brk["trades"]]), "avec_paliers": (tiers, bt.stats(tiers, config)),
                    "defavorable": sum(d["regime"][pd.Timestamp(t["signal"])] == "DEFAVORABLE" for t in bought), "sans_date": sum(not t["publication"] for t in bought),
