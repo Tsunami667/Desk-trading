@@ -1,8 +1,12 @@
-<!-- releve=2026-12-27T15:57+00:00 empreinte=c7d3b90d867c -->
+<!-- releve=2026-12-27T16:09+00:00 empreinte=d3b1dbf337fa -->
 # Dernier scan du desk
 
-**Données** : Yahoo Finance, relevé le 2026-12-27T15:57+00:00 · cours US du 2026-12-24T18:00+00:00, Paris du 2026-12-24T17:05+00:00 · EUR/USD 1.0675 (2026-12-25T22:29+00:00)  
+**Données** : Yahoo Finance, relevé le 2026-12-27T16:09+00:00 · cours US du 2026-12-24T18:00+00:00, Paris du 2026-12-24T17:05+00:00 · EUR/USD 1.0675 (2026-12-25T22:29+00:00)  
 Barres du 2026-12-24. Scan automatique, sans avis : le score trie les titres à regarder, il ne recommande rien.
+
+## Positions & Alertes SL/TP (simulées)
+
+Aucune position ouverte.
 
 ## Régime : NEUTRE
 
@@ -16,7 +20,7 @@ CAC 40 8382.2 (> MM50, > MM200) · Euro Stoxx 50 6257.19 (> MM50, > MM200) · 10
 |Secteur|Healthcare|Technology|Industrials|Financial Services|Healthcare|Healthcare|Financial Services|Financial Services|
 |Score|95.6|94.2|92.3|89.4|89.0|87.3|85.6|85.3|
 |Score Fonda|75 Leader Quality (6/6)|60 Fragile (5/6)|50 Fragile (6/6)|83 Leader Quality (6/6)|100 Leader Quality (4/6)|75 Leader Quality (6/6)|100 Leader Quality (6/6)|100 Leader Quality (6/6)|
-|Valo (Fwd P/E)|10.72|156.44|20.43|29.57|18.02|19.8|26.09|19.19|
+|Valo (Fwd P/E)|10.72|156.44|20.43|29.56|18.02|19.8|26.09|19.25|
 |PEG|0.02|N/A|3.91|1.92|7.13|2.52|2.14|2.22|
 |CA / BPA YoY %|15.7 / 9.4|28.3 / N/A|2.0 / -25.0|14.0 / 21.7|10.3 / 2282.1|2.5 / 28.4|13.2 / 21.9|24.9 / 30.1|
 |Marge op / ROE %|22.28 / 5.72|-1.26 / 2.33|15.6 / 32.93|60.07 / 231.37|36.63 / N/A|14.08 / 11.33|66.31 / 63.51|54.83 / 17.18|

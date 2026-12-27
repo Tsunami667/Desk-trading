@@ -104,6 +104,27 @@ def by_day(close: pd.Series) -> pd.Series:
     return close.set_axis(close.index.date)
 
 
+def fx_on(devise: str, compte: str, day: str) -> float:
+    """Taux de conversion à la clôture du jour donné (ou de la dernière cotation qui précède)."""
+    factor = 1.0
+    if devise in ("GBp", "GBX"):
+        devise, factor = "GBP", 0.01
+    if devise == compte:
+        return factor
+    c = by_day(load(f"{compte}{devise}=X")["df"]["Close"])
+    c = c[[d.isoformat() <= day for d in c.index]]
+    if c.empty:
+        raise ValueError(f"taux {compte}/{devise} indisponible au {day}")
+    return factor / float(c.iloc[-1])
+
+
+def split_since(handle, day: str) -> str | None:
+    """Date du premier split postérieur à `day` : Yahoo ajuste alors tout l'historique, pas le journal."""
+    s = handle.splits
+    after = [d.date().isoformat() for d in s.index if d.date().isoformat() > day]
+    return after[0] if after else None
+
+
 def _stamp(x) -> str | None:
     """Horodatage Yahoo (epoch ou Timestamp) en ISO 8601 UTC."""
     if x is None:

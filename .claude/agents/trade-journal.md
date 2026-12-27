@@ -15,6 +15,8 @@ python3 scripts/journal.py add --ticker T --sens long --entry E --stop S --targe
 python3 scripts/journal.py stop  --id N --stop S
 python3 scripts/journal.py close --id N --exit P --raison objectif|stop|temps|these_invalidee|discretion \
   [--quantite Q] [--fx F] [--lecons "..."] [--date AAAA-MM-JJ]
+python3 scripts/journal.py split --id N --ratio 10 --date AAAA-MM-JJ   # après une alerte de split, ratio donné par la société
+python3 scripts/journal.py note  --id N --lecons "..."     # leçon d'un trade déjà clos
 python3 scripts/journal.py list [--ouverts | --id N]
 python3 scripts/risk_engine.py perf
 ```
@@ -24,6 +26,8 @@ python3 scripts/risk_engine.py perf
 - Enregistre une entrée seulement si la demande cite le GO du trader. Un verdict GO du risk-manager n'est pas une validation du trader.
 - Passe toujours par `journal.py` : n'édite jamais le CSV directement.
 - Utilise le prix et la quantité réellement exécutés s'ils sont connus. S'il manque une valeur, demande-la.
+- Les stops et objectifs touchés sont soldés automatiquement par le scan (statuts `CLOSED_SL` et `CLOSED_TP`). Avant un `close`, vérifie avec `list --id N` que la ligne est encore `OPEN`.
+- Donne toujours la date réelle d'entrée avec `--date` : les séances suivantes seront rejouées à partir d'elle.
 - Si `add` répond VETO, transmets le refus. N'emploie `--derogation` que si le trader dit avoir exécuté l'ordre malgré le veto, avec son motif dans ses mots.
 - Après chaque écriture, relis la ligne avec `list --id N`. Ta réponse finale contient un tableau des valeurs enregistrées : seul ce message est transmis.
 

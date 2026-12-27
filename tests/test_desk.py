@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import check_exits
 import fundamentals
 import indicators as ind
 import journal
@@ -128,14 +129,14 @@ def order(**kw):
 def test_cycle_complet(jr):
     journal.add(order())
     with pytest.raises(ValueError, match="élargit"):
-        journal.move_stop(Namespace(id=1, stop=85))
-    journal.move_stop(Namespace(id=1, stop=100))
+        journal.move_stop(Namespace(id=1, stop=85, date="2026-01-08"))
+    journal.move_stop(Namespace(id=1, stop=100, date="2026-01-08"))
     r = journal.close(Namespace(id=1, exit=115, raison="discretion", quantite=None, fx=None, lecons=None, date="2026-01-12"))
     assert r["pnl"] == 150 and r["r_multiple"] == 1.5  # R mesuré sur le stop initial
     assert journal.open_positions() == []
     assert risk.performance(journal.read(), CFG)["expectancy_r"] == 1.5
     with pytest.raises(ValueError, match="déjà clos"):
-        journal.move_stop(Namespace(id=1, stop=101))
+        journal.move_stop(Namespace(id=1, stop=101, date="2026-01-13"))
 
 
 def test_add_refuse_un_veto_sauf_derogation(jr):
@@ -149,12 +150,12 @@ def test_sortie_partielle(jr):
     journal.add(order(target=130, tp1=115))
     out = dict(id=1, raison="objectif", fx=None, lecons=None, date="2026-01-12")
     r = journal.close(Namespace(exit=115, quantite=5, **out))
-    assert r["statut"] == "OUVERT" and r["pnl"] == 75
+    assert r["statut"] == "OPEN" and r["pnl"] == 75
     assert risk.exposure(journal.open_positions())["risque"] == 50
     with pytest.raises(ValueError, match="invalide"):
         journal.close(Namespace(exit=130, quantite=6, **out))
     r = journal.close(Namespace(exit=130, quantite=None, **out))
-    assert (r["statut"], r["pnl"], r["r_multiple"], r["sortie"]) == ("CLOS", 225, 2.25, 122.5)
+    assert (r["statut"], r["pnl"], r["r_multiple"], r["sortie"]) == ("CLOSED_TP", 225, 2.25, 122.5)
 
 
 def closed(rs, start=date(2026, 1, 1)):
@@ -404,3 +405,106 @@ def test_graphique_genere_meme_sans_mm200(tmp_path, monkeypatch):
     df = pd.DataFrame({"Open": c - 0.2, "High": c + 1, "Low": c - 1, "Close": c, "Volume": 1000.0})
     path = plot_chart.draw("X", df, {"Entrée": 101, "Stop": 98, "Objectif": 110}, "EUR")
     assert path.stat().st_size < 150_000
+
+
+def held(jr=None, **k):
+    """Position longue 10 titres à 100, stop 90, objectif 120, ouverte le 5 janvier."""
+    p = dict.fromkeys(journal.FIELDS) | {
+        "id": 1, "ticker": "X", "sens": "long", "date_entree": "2026-01-05", "quantite": 10.0, "quantite_restante": 10.0,
+        "entree": 100.0, "stop_initial": 90.0, "stop_actuel": 90.0, "objectif": 120.0, "devise": "EUR", "fx": 1.0,
+        "statut": "OPEN"}
+    return p | k
+
+
+def play(p, *bars, fx=1.0, start=6):
+    """Rejoue des bougies (open, high, low, close) à partir du 6 janvier."""
+    named = [(f"2026-01-{start + i:02d}", dict(zip(("Open", "High", "Low", "Close"), b))) for i, b in enumerate(bars)]
+    check_exits.replay(p, named, lambda devise, day: fx)
+    return p["statut"], p["sortie"], p["pnl"], p["r_multiple"]
+
+
+def test_sl_normal():
+    p = held()
+    assert play(p, (98, 101, 95, 97), (95, 96, 89, 91)) == ("CLOSED_SL", 90, -100, -1)
+    assert p["date_sortie"] == "2026-01-07" and p["raison_sortie"] == "stop"
+
+
+def test_tp_normal():
+    assert play(held(), (110, 121, 109, 118)) == ("CLOSED_TP", 120, 200, 2)
+
+
+def test_niveau_touche_exactement():
+    assert play(held(), (95, 96, 90, 95))[0] == "CLOSED_SL"
+    assert play(held(), (110, 120, 109, 118))[0] == "CLOSED_TP"
+
+
+def test_gap_sous_le_stop():
+    assert play(held(), (85, 88, 80, 87)) == ("CLOSED_SL", 85, -150, -1.5)
+
+
+def test_gap_au_dessus_de_l_objectif():
+    assert play(held(), (125, 130, 124, 128)) == ("CLOSED_TP", 125, 250, 2.5)
+
+
+def test_deux_niveaux_le_meme_jour_stop_d_abord():
+    assert play(held(), (100, 125, 88, 110)) == ("CLOSED_SL", 90, -100, -1)
+    assert play(held(), (122, 125, 88, 110))[0] == "CLOSED_SL"  # même après une ouverture au-dessus de l'objectif
+
+
+def test_rien_touche_et_pas_de_double_verification():
+    p = held()
+    assert play(p, (100, 105, 95, 102))[0] == "OPEN" and p["derniere_verif"] == "2026-01-06"
+    assert play(p, (100, 105, 80, 102))[0] == "OPEN"  # même séance rejouée : ignorée
+
+
+def test_jour_d_entree_seul_le_close_compte():
+    assert play(held(), (88, 121, 87, 101), start=5)[0] == "OPEN"  # le creux peut précéder l'achat
+    assert play(held(), (101, 102, 85, 86), start=5)[:2] == ("CLOSED_SL", 90)
+
+
+def test_stop_deplace_en_seance():
+    p = lambda: held(stop_actuel=100.0, stop_precedent=90.0, stop_date="2026-01-07")
+    assert play(p(), (98, 104, 95, 103), (103, 108, 97, 107))[0] == "OPEN"  # creux avant le déplacement
+    assert play(p(), (98, 104, 95, 103), (103, 108, 97, 107), (104, 105, 99, 101))[:2] == ("CLOSED_SL", 100)
+
+
+def test_vente_a_decouvert():
+    s = dict(sens="short", stop_initial=110.0, stop_actuel=110.0, objectif=80.0)
+    assert play(held(**s), (112, 115, 108, 109)) == ("CLOSED_SL", 112, -120, -1.2)
+    assert play(held(**s), (90, 92, 79, 85)) == ("CLOSED_TP", 80, 200, 2)
+
+
+def test_tp1_puis_stop():
+    p = held(tp1=110.0, tp1_pct=50.0)
+    assert play(p, (105, 111, 104, 109))[0] == "OPEN" and p["quantite_restante"] == 5 and p["pnl"] == 50
+    assert play(p, (95, 96, 89, 91), start=7) == ("CLOSED_SL", 100, 0, 0)
+
+
+def test_pnl_inclut_le_change():
+    # Achat à 0,90 €/$, sortie à 0,80 : +20 % en dollars, mais +6,7 % seulement en euros
+    assert play(held(fx=0.9), (110, 121, 109, 118), fx=0.8)[2:] == (60, 2)
+
+
+def test_run_met_le_journal_a_jour(jr, monkeypatch):
+    journal.write([held(), held(id=2, ticker="SPLIT"), held(id=3, ticker="PANNE")])
+    df = pd.DataFrame({"Open": [95.0], "High": [96.0], "Low": [89.0], "Close": [91.0]}, index=[pd.Timestamp("2026-01-06")])
+
+    def load(t):
+        if t == "PANNE":
+            raise ValueError("Yahoo muet")
+        return {"df": df, "handle": t}
+    monkeypatch.setattr(market, "load", load)
+    monkeypatch.setattr(market, "split_since", lambda h, d: "2026-01-06" if h == "SPLIT" else None)
+    r = check_exits.run()
+    assert [x["statut"] for x in journal.read()] == ["CLOSED_SL", "OPEN", "OPEN"]
+    assert len(r["sorties"]) == 1 and len(r["alertes"]) == 2
+    for today in ("2026-01-07", "2026-03-01"):  # un rattrapage ancien reste affiché
+        text = scan.positions_section(journal.read(), r, today)
+        assert "CLOSED_SL" in text and "-100" in text and "SPLIT" in text and "cours indisponible" in text
+
+
+def test_ajustement_apres_split(jr):
+    journal.write([held()])
+    r = journal.split(Namespace(id=1, ratio=10, date="2026-01-06"))
+    assert (r["quantite"], r["entree"], r["stop_actuel"], r["objectif"]) == (100, 10, 9, 12)
+    assert play(r, (11, 12.1, 10.9, 11.8), start=7) == ("CLOSED_TP", 12, 200, 2)

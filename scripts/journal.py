@@ -5,11 +5,15 @@
                  [--tp1 212 --tp1-pct 50]
   journal.py stop  --id 1 --stop 198            # déplace le stop
   journal.py close --id 1 --exit 218 --raison objectif [--quantite 5] [--lecons "..."]
+  journal.py split --id 1 --ratio 10 --date 2026-06-10   # après une alerte de split
+  journal.py note  --id 1 --lecons "..."        # leçon d'un trade clos automatiquement
   journal.py list [--ouverts | --id 1]
 
 `add` recontrôle stop, R/R, taille, heat et secteur, et refuse un ordre en VETO (la corrélation,
 qui demande le réseau, relève de risk_engine.py). --derogation "motif" sert uniquement à consigner un ordre
 que le trader a malgré tout exécuté : sans cela, le heat calculé ensuite serait faux.
+Statuts : OPEN, CLOSED_SL (stop), CLOSED_TP (objectif), CLOSED (autre motif). Les stops et objectifs
+touchés sont soldés par check_exits.py ; `close` sert aux sorties décidées par le trader.
 `close --quantite` solde une partie de la ligne ; pnl, R et prix de sortie moyen se cumulent.
 """
 import argparse
@@ -24,9 +28,9 @@ import risk_engine
 
 JOURNAL = Path(__file__).resolve().parent.parent / "data" / "journal.csv"
 FIELDS = ["id", "date_entree", "ticker", "secteur", "sens", "quantite", "quantite_restante", "entree", "stop_initial", "stop_actuel",
-          "tp1", "tp1_pct", "objectif", "atr14", "devise", "fx", "ratio_rr", "risque_montant", "setup", "these", "derogation",
-          "statut", "date_sortie", "sortie", "raison_sortie", "pnl", "r_multiple", "lecons"]
-NUM = ["quantite", "quantite_restante", "tp1", "tp1_pct", "entree", "stop_initial", "stop_actuel", "objectif", "atr14", "fx", "ratio_rr",
+          "stop_date", "stop_precedent", "tp1", "tp1_pct", "objectif", "atr14", "devise", "fx", "ratio_rr", "risque_montant", "setup", "these", "derogation",
+          "statut", "derniere_verif", "split_date", "tp1_date", "date_sortie", "fx_sortie", "sortie", "raison_sortie", "pnl", "r_multiple", "lecons"]
+NUM = ["stop_precedent", "fx_sortie", "quantite", "quantite_restante", "tp1", "tp1_pct", "entree", "stop_initial", "stop_actuel", "objectif", "atr14", "fx", "ratio_rr",
        "risque_montant", "sortie", "pnl", "r_multiple"]
 
 
@@ -52,13 +56,13 @@ def write(rows: list[dict]) -> None:
 
 
 def open_positions() -> list[dict]:
-    return [r for r in read() if r["statut"] == "OUVERT"]
+    return [r for r in read() if r["statut"] == "OPEN"]
 
 
 def _find_open(rows, id_):
     for r in rows:
         if r["id"] == id_:
-            if r["statut"] != "OUVERT":
+            if r["statut"] != "OPEN":
                 raise ValueError(f"trade {id_} déjà clos")
             return r
     raise ValueError(f"trade {id_} introuvable")
@@ -68,7 +72,7 @@ def add(a) -> dict:
     rows = read()
     v = risk_engine.evaluate(ticker=a.ticker, sens=a.sens, entree=a.entry, stop=a.stop, objectif=a.target,
                       atr=a.atr, fx=a.fx, tp1=a.tp1, tp1_pct=a.tp1_pct, secteur=a.secteur, config=risk_engine.load_config(), quantite=a.quantite,
-                      positions=[r for r in rows if r["statut"] == "OUVERT"])
+                      positions=[r for r in rows if r["statut"] == "OPEN"])
     if (a.stop - a.entry) * (1 if a.sens == "long" else -1) >= 0:
         raise ValueError("stop du mauvais côté de l'entrée")
     if v["vetos"] and not a.derogation:
@@ -81,7 +85,7 @@ def add(a) -> dict:
         "entree": a.entry, "stop_initial": a.stop, "stop_actuel": a.stop, "objectif": a.target,
         "atr14": a.atr, "devise": a.devise, "fx": a.fx, "ratio_rr": v["ratio_rr"],
         "risque_montant": round(abs(a.entry - a.stop) * a.quantite * a.fx, 2),
-        "setup": a.setup, "these": a.these, "statut": "OUVERT",
+        "setup": a.setup, "these": a.these, "statut": "OPEN",
         "derogation": f"{a.derogation} [{' ; '.join(v['vetos'])}]" if v["vetos"] else None,
     }
     write(rows + [row])
@@ -95,9 +99,25 @@ def move_stop(a) -> dict:
         raise ValueError("stop invalide")
     if (a.stop - r["stop_actuel"]) * (1 if r["sens"] == "long" else -1) < 0:
         raise ValueError("refusé : ce déplacement élargit le stop et augmente le risque")
-    r["stop_actuel"] = a.stop
+    r["stop_precedent"], r["stop_date"], r["stop_actuel"] = r["stop_actuel"], a.date, a.stop
     write(rows)
     return r
+
+
+def apply_exit(r: dict, price: float, q: float, day: str, fx: float, raison: str) -> None:
+    """Solde `q` titres de la ligne `r`, sur place. PnL, R et prix de sortie moyen se cumulent."""
+    sign = 1 if r["sens"] == "long" else -1
+    done = r["quantite"] - r["quantite_restante"]
+    move = (price - r["entree"]) * sign
+    r |= {"quantite_restante": r["quantite_restante"] - q, "date_sortie": day, "raison_sortie": raison,
+          "fx_sortie": round(fx, 6),
+          "sortie": round(((r["sortie"] or 0) * done + price * q) / (done + q), 4),
+          # En devise du compte, variation du change comprise. Le R, lui, se mesure en prix.
+          "pnl": round((r["pnl"] or 0) + (price * fx - r["entree"] * r["fx"]) * sign * q, 2),
+          "r_multiple": round((r["r_multiple"] or 0)
+                              + move / abs(r["entree"] - r["stop_initial"]) * q / r["quantite"], 4)}
+    if r["quantite_restante"] == 0:
+        r["statut"] = {"stop": "CLOSED_SL", "objectif": "CLOSED_TP"}.get(raison, "CLOSED")
 
 
 def close(a) -> dict:
@@ -107,20 +127,36 @@ def close(a) -> dict:
         raise ValueError("prix de sortie invalide")
     if a.date < r["date_entree"]:
         raise ValueError("date de sortie antérieure à l'entrée")
-    move = (a.exit - r["entree"]) * (1 if r["sens"] == "long" else -1)
-    fx = a.fx or r["fx"]
     q = r["quantite_restante"] if a.quantite is None else a.quantite
     if not 0 < q <= r["quantite_restante"]:
         raise ValueError(f"quantité à solder invalide (reste {r['quantite_restante']:g})")
-    done = r["quantite"] - r["quantite_restante"]
-    r |= {"quantite_restante": r["quantite_restante"] - q, "date_sortie": a.date, "raison_sortie": a.raison,
-          "sortie": round(((r["sortie"] or 0) * done + a.exit * q) / (done + q), 4),
-          "pnl": round((r["pnl"] or 0) + move * q * fx, 2),
-          "r_multiple": round((r["r_multiple"] or 0)
-                              + move / abs(r["entree"] - r["stop_initial"]) * q / r["quantite"], 4),
-          "lecons": a.lecons or r["lecons"]}
-    if r["quantite_restante"] == 0:
-        r["statut"] = "CLOS"
+    apply_exit(r, a.exit, q, a.date, a.fx or r["fx"], a.raison)
+    r["lecons"] = a.lecons or r["lecons"]
+    write(rows)
+    return r
+
+
+def split(a) -> dict:
+    """Ajuste une position ouverte après un split : quantités x ratio, prix / ratio."""
+    rows = read()
+    r = _find_open(rows, a.id)
+    if a.ratio <= 0:
+        raise ValueError("ratio invalide")
+    for k in ("quantite", "quantite_restante"):
+        r[k] = round(r[k] * a.ratio, 6)
+    for k in ("entree", "stop_initial", "stop_actuel", "stop_precedent", "tp1", "objectif", "atr14", "sortie"):
+        r[k] = round(r[k] / a.ratio, 6) if r[k] else r[k]
+    r["split_date"] = a.date
+    write(rows)
+    return r
+
+
+def note(a) -> dict:
+    rows = read()
+    r = next((r for r in rows if r["id"] == a.id), None)
+    if r is None:
+        raise ValueError(f"trade {a.id} introuvable")
+    r["lecons"] = a.lecons
     write(rows)
     return r
 
@@ -148,6 +184,14 @@ def main() -> int:
     s = sub.add_parser("stop")
     s.add_argument("--id", required=True, type=int)
     s.add_argument("--stop", required=True, type=float)
+    s.add_argument("--date", type=_date, default=date.today().isoformat())
+    s = sub.add_parser("split")
+    s.add_argument("--id", required=True, type=int)
+    s.add_argument("--ratio", required=True, type=float, help="10 pour un split 10 pour 1, 0.1 pour un regroupement")
+    s.add_argument("--date", required=True, type=_date, help="date du split donnée par l'alerte")
+    s = sub.add_parser("note")
+    s.add_argument("--id", required=True, type=int)
+    s.add_argument("--lecons", required=True)
     s = sub.add_parser("close")
     s.add_argument("--id", required=True, type=int)
     s.add_argument("--exit", required=True, type=float)
@@ -161,9 +205,9 @@ def main() -> int:
     s.add_argument("--id", type=int)
     a = p.parse_args()
     if a.cmd == "list":
-        out = [r for r in read() if (not a.ouverts or r["statut"] == "OUVERT") and a.id in (None, r["id"])]
+        out = [r for r in read() if (not a.ouverts or r["statut"] == "OPEN") and a.id in (None, r["id"])]
     else:
-        out = {"add": add, "stop": move_stop, "close": close}[a.cmd](a)
+        out = {"add": add, "stop": move_stop, "close": close, "note": note, "split": split}[a.cmd](a)
     print(json.dumps(out, ensure_ascii=False, indent=1))
     return 0
 

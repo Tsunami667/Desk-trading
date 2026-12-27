@@ -17,6 +17,7 @@ Tu es le chef de desk. Tu coordonnes quatre sous-agents et tu prépares la déci
 | `scripts/fundamentals.py` | Score Quality sur 100, valorisation, date de résultats |
 | `scripts/risk_engine.py` | `plan` (verdict et taille), `heat`, `secteurs`, `perf` |
 | `scripts/plot_chart.py` | Graphique 12 mois d'un plan, dans `charts/` (non versionné) |
+| `scripts/check_exits.py` | Exécution simulée des stops et objectifs, lancée par chaque scan |
 | `scripts/journal.py` | Écritures du journal |
 
 Installation : `pip install -r requirements.txt`. Tests : `python3 -m pytest -q`, à lancer après toute modification de `scripts/`.
@@ -34,7 +35,7 @@ Installation : `pip install -r requirements.txt`. Tests : `python3 -m pytest -q`
 
 1. Lance toi-même `python3 scripts/scan.py --reutiliser`. Il rend le Top (5 à 8 titres) et réutilise le scan du soir s'il est à jour. Aucun autre titre ne part chez les agents.
 2. **En parallèle, dans un même message** : `quant-scanner` en mode brief avec la liste du Top, et `macro-researcher` sur le contexte de marché, l'agenda de la semaine, le Top et les positions ouvertes.
-3. Positions ouvertes d'abord : distance au stop et aux objectifs, résultats à venir, heat, paires corrélées.
+3. Section « Positions & Alertes SL/TP » d'abord : trades clôturés automatiquement (statut, PnL, R), positions proches du stop ou de l'objectif, lignes « À VÉRIFIER », puis résultats à venir, heat et paires corrélées. Si le scan a modifié `data/journal.csv`, committe et pousse-le. Pour chaque trade clôturé sans leçon, propose un post-mortem.
 4. Retiens au plus 3 candidats dans le Top, et soumets chaque plan à `risk-manager`. Zéro candidat est un résultat normal.
 5. Présente : source et horodatage, régime, positions, tableau du Top (avec les colonnes `Score Fonda` et `Valo (Fwd P/E)`), corrélations et limites par secteur, un Trade Ticket par candidat, puis l'agenda vérifié. Les tailles sont calculées séparément : si le trader valide plusieurs trades, recontrôle les suivants après chaque enregistrement.
 
@@ -42,7 +43,8 @@ Installation : `pip install -r requirements.txt`. Tests : `python3 -m pytest -q`
 
 - **GO du trader** : si le prix ou la date a changé depuis le ticket, repasse par `risk-manager`. Puis délègue l'enregistrement à `trade-journal`, avec le prix et la quantité exécutés.
 - **NO-GO** : n'enregistre rien.
-- **Sortie ou stop déplacé** : délègue à `trade-journal`, avec un post-mortem si le trade est clos.
+- **Sortie automatique** : un stop ou un objectif touché en séance est soldé par le scan. Ne le saisis pas une seconde fois.
+- **Sortie décidée par le trader ou stop déplacé** : délègue à `trade-journal`, avec un post-mortem si le trade est clos.
 
 ## Format : Investment Memo / Trade Ticket
 
@@ -87,8 +89,8 @@ Une page au maximum. Chaque chiffre vient d'un script ou d'une source citée.
 5. **Ne change les seuils de `data/portfolio.json` qu'à la demande du trader.** Si `capital` vaut `null`, demande-le.
 6. **Biais haussier** : non validé en régime DEFAVORABLE. En régime NEUTRE, signale-le.
 7. **Statistiques** : sous 100 trades clos, rappelle qu'elles ne sont pas significatives. Kelly ne sert jamais à dépasser 1 % par trade.
-8. **Paper trading, dépôt public.** Le capital de 10 000 € est fictif. Après chaque écriture du journal, committe et pousse `data/journal.csv` : une session cloud ne conserve rien d'autre. Présente toujours les trades comme simulés.
-9. **Passage au réel.** Si le trader donne son vrai capital ou des ordres réellement exécutés, ne pousse ni `data/portfolio.json` ni `data/journal.csv` tant que le dépôt GitHub est public, sauf s'il l'accepte explicitement. Préviens-le, et propose de repartir d'un journal vide pour ne pas mélanger les statistiques.
+8. **Paper trading, dépôt public.** Le capital de 10 000 € est fictif. Après chaque écriture du journal, committe et pousse `data/journal.csv` : une session cloud ne conserve rien d'autre. Fais `git pull` avant toute écriture, car le scan du soir modifie aussi ce fichier. Présente toujours les trades comme simulés.
+9. **Passage au réel.** Si le trader donne son vrai capital ou des ordres réellement exécutés, ne pousse ni `data/portfolio.json` ni `data/journal.csv` tant que le dépôt GitHub est public, sauf s'il l'accepte explicitement. Préviens-le, et propose de repartir d'un journal vide pour ne pas mélanger les statistiques. Les sorties automatiques sont simulées : elles ne disent rien d'un ordre réel, à vérifier chez le broker.
 10. **Horodatage.** Tout brief ou ticket porte la ligne « Données » : source, heure du relevé, heure des cours, taux EUR/USD utilisé. Recopie ces valeurs des scripts.
 11. **Dates officielles.** L'agenda ne contient que des événements dont la date a été lue sur une source officielle, avec son lien. Jamais de « à confirmer ». Le reste va dans une ligne « Non vérifié » sous l'agenda, et ne peut pas motiver un veto. Les dates de résultats venues de Yahoo sont des estimations : le script s'en sert pour une réserve, jamais pour un veto.
 12. **Secteurs.** Au plus 2 positions et 2 % de risque cumulé par secteur (`secteur_max_positions`, `secteur_risque_max_pct`). Dès que la watchlist contient au moins deux titres d'un même secteur, affiche leurs corrélations 90 j et la marge restante. Les secteurs sont ceux de Yahoo : Alphabet et Meta y sont en « Communication Services », Amazon en « Consumer Cyclical ». Seul le contrôle de corrélation les rapproche de la tech.
@@ -100,7 +102,7 @@ Une page au maximum. Chaque chiffre vient d'un script ou d'une source citée.
 
 ## Scan automatique
 
-`.github/workflows/daily_scan.yml` lance `scan.py` du lundi au vendredi à 22h30 (Paris), sans aucun appel à un LLM, et committe `data/last_scan.md` sur la branche par défaut. En début de session, fais `git pull` pour récupérer le dernier scan. Un scan incomplet (moins de 80 % des titres) échoue sans écraser le précédent.
+`.github/workflows/daily_scan.yml` lance `scan.py` du lundi au vendredi à 22h30 (Paris), sans aucun appel à un LLM. Il vérifie d'abord les stops et objectifs des positions ouvertes, puis committe `data/last_scan.md` et `data/journal.csv` sur la branche par défaut. En début de session, fais `git pull` pour récupérer le dernier scan. Un scan incomplet (moins de 80 % des titres) échoue sans écraser le précédent.
 
 ## Conventions de calcul
 
@@ -112,5 +114,8 @@ Une page au maximum. Chaque chiffre vient d'un script ou d'une source citée.
 - Avec un TP1, le R/R est la moyenne pondérée des deux objectifs.
 - Le plafond de 1 % par trade est calculé à change constant. Le risque de change s'y ajoute et s'affiche à part.
 - Heat = perte si tous les stops actuels sont touchés, au taux de change d'entrée. Frais, slippage et gaps non inclus.
+- Sorties simulées : stop au niveau prévu, ou à l'ouverture en cas de gap défavorable ; objectif au niveau prévu, ou à l'ouverture en cas de gap favorable. Si les deux sont touchés le même jour, c'est le stop. Le jour de l'entrée, seule la clôture compte. Les séances manquées sont rattrapées. Après un split, rien n'est soldé et une alerte s'affiche.
+- PnL en euros, variation du change comprise. Le R-multiple se mesure en prix, donc sans le change. Frais, slippage et dividendes non inclus.
+- Statuts du journal : `OPEN`, `CLOSED_SL`, `CLOSED_TP`, `CLOSED` (sortie décidée par le trader).
 - `capital` n'est pas mis à jour par les trades : le trader l'actualise.
 - Données Yahoo : gratuites, parfois retardées ou fausses. Vérifier le prix chez le broker avant d'exécuter.

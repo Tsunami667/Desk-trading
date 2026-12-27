@@ -341,7 +341,7 @@ def cmd_sectors(tickers: list[str]) -> int:
 def cmd_perf() -> int:
     import journal
 
-    done = [r for r in journal.read() if r["statut"] == "CLOS"]
+    done = [r for r in journal.read() if r["statut"].startswith("CLOSED")]
     print(json.dumps(performance(done, load_config()), ensure_ascii=False, indent=1))
     return 0
 
@@ -376,7 +376,7 @@ def cmd_plan(a) -> int:
     import regime
 
     c, rows = load_config(), journal.read()
-    positions = [r for r in rows if r["statut"] == "OUVERT"]
+    positions = [r for r in rows if r["statut"] == "OPEN"]
     m, f = ind.metrics(a.ticker), fundamentals.fetch(a.ticker)
     atr = m["atr14"]
     if not atr:
@@ -407,7 +407,7 @@ def cmd_plan(a) -> int:
         alertes.insert(0, fragile)
     r["fondamentaux"] = {k: f[k] for k in ("score_fonda", "etiquette_fonda", "criteres_notes", "forward_pe", "peg")}
 
-    perf = performance([x for x in rows if x["statut"] == "CLOS"], c)
+    perf = performance([x for x in rows if x["statut"].startswith("CLOSED")], c)
     k = perf.get("kelly")
     if k and k["fiable"] and k["kelly_025_pct"] < c["risque_max_par_trade_pct"]:
         r["reserves"].append(f"Kelly 0,25 ({k['kelly_025_pct']} %) inférieur au risque max par trade")

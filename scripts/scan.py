@@ -1,4 +1,4 @@
-"""Entonnoir quotidien : toute la watchlist en lot, seul le Top détaillé.
+"""Scan quotidien : stops et objectifs des positions, puis entonnoir sur toute la watchlist.
 
   python3 scripts/scan.py                # scanne, écrit data/last_scan.md, affiche le Top
   python3 scripts/scan.py --reutiliser   # réaffiche le dernier scan s'il est encore à jour
@@ -18,6 +18,7 @@ from datetime import timedelta
 
 import pandas as pd
 
+import check_exits
 import fundamentals
 import indicators as ind
 import journal
@@ -129,23 +130,45 @@ def fonda_cells(fd: dict) -> list:
             fd.get("free_cash_flow")]
 
 
-def positions_table(positions: list[dict]) -> str:
-    rows = []
-    for p in positions:
-        try:
-            m = market.load(p["ticker"])
-        except Exception:
-            rows.append([p["id"], p["ticker"], p["sens"]] + [None] * 6)
+def positions_section(rows: list[dict], checked: dict, today: str) -> str:
+    """Trades soldés par ce scan ou depuis 7 jours, puis positions ouvertes avec leur distance au stop et à l'objectif."""
+    out = ["## Positions & Alertes SL/TP (simulées)\n"]
+    since = (pd.Timestamp(today) - timedelta(days=7)).date().isoformat()
+    closed = [r for r in rows if r["statut"].startswith("CLOSED") and (r["date_sortie"] >= since or r["id"] in checked["ids_soldes"])]
+    if closed:
+        out += ["**Trades clôturés récemment**\n",
+                _t(["id", "Ticker", "Statut", "Sortie le", "Entrée", "Sortie (moy.)", "PnL €", "R"],
+                   [[r["id"], r["ticker"], f"**{r['statut']}**", r["date_sortie"], r["entree"], r["sortie"], r["pnl"],
+                     round(r["r_multiple"], 2)] for r in closed]) + "\n"]
+    table = []
+    for p in (r for r in rows if r["statut"] == "OPEN"):
+        blank = [p["id"], p["ticker"], p["sens"], None, p["entree"], p["stop_actuel"], p["objectif"]] + [None] * 3
+        if p["id"] in checked["ids_split"]:
+            table.append(blank + ["**SPLIT : niveaux à ajuster**"])
             continue
-        price, sign = float(m["df"]["Close"].iloc[-1]), 1 if p["sens"] == "long" else -1
-        r = (price - p["entree"]) * sign / abs(p["entree"] - p["stop_initial"])
-        rows.append([p["id"], p["ticker"], p["sens"], round(price, 2), p["entree"], p["stop_actuel"],
-                     round((price / p["stop_actuel"] - 1) * 100, 1), round((p["objectif"] / price - 1) * 100, 1),
-                     round(r, 2)])
-    return _t(["id", "Ticker", "Sens", "Clôture", "Entrée", "Stop", "Écart au stop %", "Reste à l'objectif %", "R latent"], rows)
+        try:
+            df = market.load(p["ticker"])["df"]
+        except Exception:
+            table.append(blank + ["**cours indisponible**"])
+            continue
+        price, atr, sign = float(df["Close"].iloc[-1]), float(ind.atr(df).iloc[-1]), 1 if p["sens"] == "long" else -1
+        to_stop, to_goal = (price - p["stop_actuel"]) * sign / atr, (p["objectif"] - price) * sign / atr
+        note = [x for ok, x in ((to_stop <= 1, "**PROCHE DU STOP**"), (to_goal <= 1, "**PROCHE DE L'OBJECTIF**"),
+                                (p["tp1_date"], f"TP1 soldé le {p['tp1_date']}")) if ok]
+        latent = (price - p["entree"]) * sign / abs(p["entree"] - p["stop_initial"])
+        table.append([p["id"], p["ticker"], p["sens"], round(price, 2), p["entree"], p["stop_actuel"], p["objectif"],
+                      round(to_stop, 1), round(to_goal, 1), round(latent, 2), ", ".join(note) or "RAS"])
+    if table:
+        out += ["**Positions ouvertes** (proche = à 1 ATR ou moins)\n",
+                _t(["id", "Ticker", "Sens", "Clôture", "Entrée", "Stop", "Objectif", "ATR au stop", "ATR à l'objectif",
+                    "R latent", "Alerte"], table) + "\n"]
+    elif not closed:
+        out += ["Aucune position ouverte.\n"]
+    out += [f"**À VÉRIFIER** : {a}\n" for a in checked["alertes"]]
+    return "\n".join(out)
 
 
-def render(reg: dict, top: list[dict], rows: list[dict], funds: dict, positions: list[dict], errors: list[str],
+def render(reg: dict, top: list[dict], rows: list[dict], funds: dict, positions: str, errors: list[str],
            stamps: dict, f: dict) -> str:
     c = reg["contexte"]
     b = lambda x: f"{x['cloture']} ({'>' if x['sup_mm50'] else '<'} MM50, {'>' if x['sup_mm200'] else '<'} MM200)" if x else "N/A"
@@ -159,12 +182,11 @@ def render(reg: dict, top: list[dict], rows: list[dict], funds: dict, positions:
         f"({stamps['fx'] or 'N/A'})  ",
         f"Barres du {dates[0]}" + (f" au {dates[-1]}" if len(dates) > 1 else "") + ". Scan automatique, sans avis : "
         "le score trie les titres à regarder, il ne recommande rien.\n",
+        positions,
         f"## Régime : {reg['regime']}\n",
         f"SPY {b(reg['SPY'])} · QQQ {b(reg['QQQ'])} · IWM {b(c['IWM'])} · VIX {reg['VIX']['niveau']}  ",
         f"CAC 40 {b(c['^FCHI'])} · Euro Stoxx 50 {b(c['^STOXX50E'])} · 10 ans US {c['^TNX']['cloture'] if c['^TNX'] else 'N/A'} %\n",
     ]
-    if positions:
-        out += ["## Positions ouvertes (simulées)\n", positions_table(positions) + "\n"]
     out += [f"## Top {len(top)} sur {len(rows)} titres scannés ({ok} éligibles)\n"]
     if top:
         head = ["Ticker", "Secteur", "Score", "Score Fonda", "Valo (Fwd P/E)", "PEG", "CA / BPA YoY %",
@@ -210,13 +232,14 @@ def render(reg: dict, top: list[dict], rows: list[dict], funds: dict, positions:
 
 
 def run() -> str:
-    w, positions = market.watchlist(), journal.open_positions()
+    # Avant le lot : la vérification lit chaque position seule, avec ses splits.
+    w, checked = market.watchlist(), check_exits.run()
     f = {"template_min": 6, "liquidite_min_millions": 10, "top_min": 5, "top_max": 8,
          "score_min_au_dela_du_top_min": 70} | w["filtre"]
     tickers = w["tickers"]
     if not tickers:
         raise ValueError("aucun ticker dans data/watchlist.json")
-    market.preload(tickers + w["indices"] + [p["ticker"] for p in positions])
+    market.preload(tickers + w["indices"])
     rows, errors = [], []
     for t in tickers:
         # Hors lot, on n'insiste pas ticker par ticker : c'est ce qui déclenche les blocages Yahoo.
@@ -239,7 +262,8 @@ def run() -> str:
             errors.append(f"fondamentaux {m['ticker']} ({type(e).__name__})")
     stamps = {"releve": market.now_utc(), "us": market.quote_time("SPY"), "paris": market.quote_time("^FCHI"),
               "fx": market.quote_time("EURUSD=X")}
-    text = render(reg, top, rows, funds, positions, errors, stamps, f)
+    section = positions_section(journal.read(), checked, stamps["releve"][:10])
+    text = render(reg, top, rows, funds, section, errors, stamps, f)
     tmp = OUT.with_suffix(".tmp")
     tmp.write_text(text, encoding="utf-8")
     tmp.replace(OUT)
