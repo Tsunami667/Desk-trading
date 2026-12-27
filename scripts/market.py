@@ -3,11 +3,13 @@ import json
 import logging
 import re
 import time
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
 import pandas as pd
 import yfinance as yf
+from yfinance import shared as yf_shared
 
 logging.getLogger("yfinance").setLevel(logging.CRITICAL)
 DATA = Path(__file__).resolve().parent.parent / "data"
@@ -27,6 +29,7 @@ PLACES = {
 }
 INDICES_EUROPE = {"^FCHI": ".PA", "^STOXX50E": ".DE", "^AEX": ".AS", "^GDAXI": ".DE", "^SSMI": ".SW", "^FTSE": ".L"}
 _BATCH: dict[str, dict] = {}
+FETCH_ERRORS: list[str] = []  # dernières erreurs de collecte, pour expliquer un scan incomplet
 
 
 def place(ticker: str) -> tuple:
@@ -52,21 +55,40 @@ def watchlist() -> dict:
             "tickers": list(dict.fromkeys(t for g in groups.values() for t in g))}
 
 
-def preload(tickers: list[str], chunk: int = 50, tries: int = 3) -> list[str]:
+def preload(tickers: list[str], chunk: int = 50, tries: int = 3, budget_s: float = 240) -> list[str]:
     """Télécharge en lots les tickers et leurs benchmarks ; `load` les sert ensuite sans réseau.
 
-    Renvoie les tickers restés sans données après `tries` passages.
+    Seuls les manquants sont redemandés, avec une attente croissante, plus longue si Yahoo limite le débit.
+    Passé `budget_s`, on s'arrête : mieux vaut un scan incomplet et signalé qu'un workflow bloqué.
+    Renvoie les tickers restés sans données.
     """
+    end = time.monotonic() + budget_s
     todo = {b for t in tickers if not is_index(t) for b in benchmarks(t)} | set(tickers)
     todo = sorted(todo - _BATCH.keys())
-    for attempt in range(tries):
-        if not todo:
+    wait = 0
+    for _ in range(tries):
+        if not todo or time.monotonic() + wait > end:
             break
-        if attempt:
-            time.sleep(5 * attempt)
+        time.sleep(wait)
+        limited = False
         for i in range(0, len(todo), chunk):
+            if time.monotonic() > end:
+                break
+            if i:
+                time.sleep(1)
             part = todo[i:i + chunk]
-            d = yf.download(part, period="2y", auto_adjust=False, group_by="ticker", threads=4, progress=False)
+            try:
+                d = yf.download(part, period="2y", auto_adjust=False, group_by="ticker", threads=4, progress=False, timeout=15)
+            except Exception as e:  # réseau ou blocage : le lot sera redemandé
+                FETCH_ERRORS.append(f"{type(e).__name__}: {e}"[:200])
+                limited |= "RateLimit" in type(e).__name__
+                continue
+            # yfinance avale les erreurs par titre et les range ici.
+            failed = [str(x) for x in getattr(yf_shared, "_ERRORS", {}).values()]
+            FETCH_ERRORS.extend(x[:200] for x in failed[:3])
+            limited |= any("RateLimit" in x or "Too Many Requests" in x for x in failed)
+            if d is None or d.empty:
+                continue
             for t in part:
                 if t not in d.columns.get_level_values(0):
                     continue
@@ -74,6 +96,7 @@ def preload(tickers: list[str], chunk: int = 50, tries: int = 3) -> list[str]:
                 if not df.empty:
                     _BATCH[t] = _batch_entry(t, df)
         todo = [t for t in todo if t not in _BATCH]
+        wait = 30 if limited else max(5, wait * 2)
     return todo
 
 
@@ -183,15 +206,36 @@ def load(ticker: str) -> dict:
     }
 
 
-def next_earnings(handle) -> str | None:
-    """Prochaine date de résultats selon Yahoo (souvent estimée), sinon None."""
+def next_earnings(calendar: list, info: dict, today: date) -> dict:
+    """Prochaine publication selon Yahoo et fiabilité de la date. Fonction pure.
+
+    « annoncée » : Yahoo la donne comme fixée par la société ; « estimée » : projection de Yahoo ;
+    « non vérifié » : date absente, passée, trop lointaine, ou sources Yahoo en désaccord.
+    Aucune ne vaut une source officielle (voir risk_engine.earnings_check).
+    """
+    out = lambda d, statut, detail=None: {"prochains_resultats": d and d.isoformat(), "resultats_statut": statut,
+                                          "resultats_detail": detail}
+    if info.get("quoteType") not in (None, "EQUITY"):
+        return out(None, "sans objet", "pas une action")
+    cal = sorted(d for d in calendar if d >= today)
+    ts = info.get("earningsTimestampStart")
+    stamp = pd.Timestamp(ts, unit="s", tz="UTC").date() if isinstance(ts, (int, float)) else None
+    stamp = stamp if stamp and stamp >= today else None
+    if not cal and not stamp:
+        return out(None, "non vérifié", "aucune date à venir chez Yahoo")
+    first = min(cal[:1] + [stamp] * bool(stamp))
+    if cal and stamp and abs((cal[0] - stamp).days) > 1:
+        return out(first, "non vérifié", f"dates contradictoires chez Yahoo ({cal[0]} et {stamp})")
+    if (first - today).days > 200:
+        return out(first, "non vérifié", "date trop lointaine pour être la prochaine publication")
+    return out(first, "annoncée" if info.get("isEarningsDateEstimate") is False and len(set(cal)) <= 1 else "estimée")
+
+
+def earnings_calendar(handle) -> list:
     try:
-        dates = (handle.calendar or {}).get("Earnings Date") or []
+        return list((handle.calendar or {}).get("Earnings Date") or [])
     except Exception:
-        return None
-    today = pd.Timestamp.now().date()
-    future = sorted(d for d in dates if d >= today)
-    return future[0].isoformat() if future else None
+        return []
 
 
 def fx_quote(devise: str, compte: str) -> dict:

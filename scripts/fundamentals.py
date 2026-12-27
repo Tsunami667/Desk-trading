@@ -14,6 +14,7 @@ import argparse
 import json
 import math
 import sys
+from datetime import date
 
 import market
 
@@ -106,7 +107,7 @@ def fetch(ticker: str) -> dict:
     f = extract(info)
     return {"ticker": ticker, "nom": info.get("shortName"), "type": info.get("quoteType"),
             "secteur": info.get("sector") or info.get("category"), "industrie": info.get("industry"),
-            **f, **quality(f, info.get("industry")), "prochains_resultats": market.next_earnings(h)}
+            **f, **quality(f, info.get("industry")), **market.next_earnings(market.earnings_calendar(h), info, date.today())}
 
 
 def main() -> int:

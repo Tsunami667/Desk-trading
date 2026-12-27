@@ -27,6 +27,8 @@ python3 scripts/risk_engine.py perf
 - Passe toujours par `journal.py` : n'édite jamais le CSV directement.
 - Utilise le prix et la quantité réellement exécutés s'ils sont connus. S'il manque une valeur, demande-la.
 - Les stops et objectifs touchés sont soldés automatiquement par le scan (statuts `CLOSED_SL` et `CLOSED_TP`). Avant un `close`, vérifie avec `list --id N` que la ligne est encore `OPEN`.
+- Les frais sont estimés par le script : ne les saisis pas et ne les déduis pas du prix d'exécution.
+- Un stop peut avoir été remonté au prix d'entrée par le scan (`breakeven_date`) : relis `stop_actuel` avant de le déplacer.
 - Donne toujours la date réelle d'entrée avec `--date` : les séances suivantes seront rejouées à partir d'elle.
 - Si `add` répond VETO, transmets le refus. N'emploie `--derogation` que si le trader dit avoir exécuté l'ordre malgré le veto, avec son motif dans ses mots.
 - Après chaque écriture, relis la ligne avec `list --id N`. Ta réponse finale contient un tableau des valeurs enregistrées : seul ce message est transmis.
@@ -34,7 +36,7 @@ python3 scripts/risk_engine.py perf
 ## Post-mortem
 
 Pour un trade clos, à partir de `list --id N` et de `perf` :
-1. **Résultat** : P&L, R-multiple, durée.
+1. **Résultat** : PnL brut, frais, PnL net, R-multiple (brut), durée.
 2. **Exécution** : écarts entre le plan et la réalité (entrée, stop, sortie, taille, dérogation).
 3. **Processus et résultat** : distingue une bonne décision perdante d'une mauvaise décision gagnante.
 4. **Leçon** : une seule, vérifiable au prochain trade.

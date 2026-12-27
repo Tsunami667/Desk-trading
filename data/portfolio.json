@@ -17,5 +17,19 @@
   "correlation_alerte": 0.70,
   "correlation_veto": 0.85,
   "resultats_alerte_jours": 10,
-  "trades_min_stats": 100
+  "trades_min_stats": 100,
+  "frais": {
+    "actif": true,
+    "courtage_pct": 0.1,
+    "courtage_min": 0,
+    "change_pct": 0.15,
+    "ttf_active": true,
+    "ttf_pct": 0.4
+  },
+  "gestion": {
+    "breakeven_actif": true,
+    "breakeven_r": 1.0,
+    "trailing_actif": true,
+    "trailing_mm": [20, 50]
+  }
 }

@@ -9,6 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import alerts
+import costs
 import check_exits
 import fundamentals
 import indicators as ind
@@ -18,6 +19,7 @@ import regime
 import plot_chart
 import risk_engine as risk
 import scan
+import stats
 
 CFG = {"capital": 10000, "devise": "EUR", "risque_max_par_trade_pct": 1.0, "ratio_rr_min": 2.0,
        "stop_atr_defaut": 2.0, "stop_atr_min": 1.5, "stop_atr_max": 3.0, "position_max_pct": 20.0,
@@ -277,11 +279,10 @@ def test_regime():
 
 def test_conditions_de_marche():
     m = {"template_tendance": {"conforme": True, "criteres": {}},
-         "age_jours": 1, "date_barre": "2026-01-02", "dernier_prix": 100, "atr14": 5, "prochains_resultats": "2026-03-01"}
-    chk = lambda sens, reg, **k: risk.market_checks(sens, reg, m | k, 100, CFG, date(2026, 1, 3))[0]
+         "age_jours": 1, "date_barre": "2026-01-02", "dernier_prix": 100, "atr14": 5}
+    chk = lambda sens, reg, **k: risk.market_checks(sens, reg, m | k, 100)[0]
     assert chk("long", "FAVORABLE") == []
     assert "DEFAVORABLE" in chk("long", "DEFAVORABLE")[0]
-    assert "résultats" in chk("long", "FAVORABLE", prochains_resultats="2026-01-10")[0]
     assert len(chk("short", "FAVORABLE")) == 1
 
 
@@ -417,10 +418,10 @@ def held(jr=None, **k):
     return p | k
 
 
-def play(p, *bars, fx=1.0, start=6):
+def play(p, *bars, fx=1.0, start=6, config=CFG):
     """Rejoue des bougies (open, high, low, close) à partir du 6 janvier."""
     named = [(f"2026-01-{start + i:02d}", dict(zip(("Open", "High", "Low", "Close"), b))) for i, b in enumerate(bars)]
-    check_exits.replay(p, named, lambda devise, day: fx)
+    check_exits.replay(p, named, lambda devise, day: fx, config)
     return p["statut"], p["sortie"], p["pnl"], p["r_multiple"]
 
 
@@ -498,7 +499,7 @@ def test_run_met_le_journal_a_jour(jr, monkeypatch):
     monkeypatch.setattr(market, "split_since", lambda h, d: "2026-01-06" if h == "SPLIT" else None)
     r = check_exits.run()
     assert [x["statut"] for x in journal.read()] == ["CLOSED_SL", "OPEN", "OPEN"]
-    assert len(r["sorties"]) == 1 and len(r["alertes"]) == 2
+    assert len(r["mouvements"]) == 1 and len(r["alertes"]) == 2
     for today in ("2026-01-07", "2026-03-01"):  # un rattrapage ancien reste affiché
         text = scan.positions_section(journal.read(), r, today)
         assert "CLOSED_SL" in text and "-100" in text and "SPLIT" in text and "cours indisponible" in text
@@ -566,3 +567,249 @@ def test_titre_et_corps():
     assert alerts.title(e, date(2026, 12, 27)).endswith("A 8/8 / +1")
     b = alerts.body(e, "<!-- x -->\n# Dernier scan\n\n## Régime : NEUTRE")
     assert "V cassure" in b and "NEUTRE" in b and "<!--" not in b
+
+
+# --- V2 : dates de résultats, frais, gestion des gains, performance, collecte
+
+TODAY = date(2027, 1, 4)
+epoch = lambda s: pd.Timestamp(s, tz="UTC").timestamp()
+
+
+@pytest.mark.parametrize("cal,info,attendu", [
+    ([date(2027, 1, 28)], {"earningsTimestampStart": epoch("2027-01-28 10:00"), "isEarningsDateEstimate": False}, ("2027-01-28", "annoncée")),
+    ([date(2027, 1, 28)], {"earningsTimestampStart": epoch("2027-01-28 21:00"), "isEarningsDateEstimate": True}, ("2027-01-28", "estimée")),
+    ([date(2027, 1, 28)], {}, ("2027-01-28", "estimée")),
+    ([date(2027, 1, 26), date(2027, 2, 1)], {"isEarningsDateEstimate": False}, ("2027-01-26", "estimée")),  # fourchette
+    ([], {}, (None, "non vérifié")),
+    ([date(2026, 10, 27)], {"earningsTimestampStart": epoch("2026-10-27")}, (None, "non vérifié")),  # date passée
+    ([date(2027, 1, 28)], {"earningsTimestampStart": epoch("2027-02-11")}, ("2027-01-28", "non vérifié")),  # contradiction
+    ([date(2027, 12, 1)], {}, ("2027-12-01", "non vérifié")),
+    ([], {"quoteType": "ETF"}, (None, "sans objet")),
+])
+def test_date_de_resultats_yahoo(cal, info, attendu):
+    r = market.next_earnings(cal, info, TODAY)
+    assert (r["prochains_resultats"], r["resultats_statut"]) == attendu
+
+
+def earn(day, statut="annoncée", official=None):
+    f = {"prochains_resultats": day, "resultats_statut": statut, "resultats_detail": "x"}
+    v, r, a = risk.earnings_check(f, TODAY, 10, official)
+    return risk.verdict(v, r), a
+
+
+def test_pas_de_go_a_dix_jours_ou_moins_des_resultats():
+    assert earn("2027-01-14")[0] == earn("2027-01-14", "estimée")[0] == "WATCHLIST"  # 10 jours pile
+    assert earn("2027-01-04")[0] == "WATCHLIST"
+    assert earn("2027-01-15")[0] == "GO"
+    assert earn(None, "non vérifié")[0] == earn("2027-03-01", "non vérifié")[0] == "WATCHLIST"
+    assert earn(None, "sans objet") == ("GO", [])
+
+
+def test_date_officielle_prime_et_peut_donner_un_veto():
+    off = lambda d: risk.official_date(d, "https://www.sanofi.com/en/investors")
+    assert earn("2027-02-20", official=off("2027-01-14"))[0] == "VETO"
+    v, alertes = earn("2027-01-10", "estimée", off("2027-01-28"))
+    assert v == "GO" and "2027-01-10" in alertes[0]  # l'écart avec Yahoo reste visible
+    with pytest.raises(ValueError, match="passée"):
+        earn(None, official=off("2026-10-30"))
+    for bad in ("https://finance.yahoo.com/x", "http://www.sanofi.com"):
+        with pytest.raises(ValueError, match="non officielle"):
+            risk.official_date("2027-01-28", bad)
+    with pytest.raises(ValueError, match="ensemble"):
+        risk.official_date("2027-01-28", None)
+
+
+def test_cellule_resultats_du_scan():
+    c = lambda **k: scan.earnings_cell(k, "2027-01-04", 10)
+    assert c() == c(prochains_resultats=None, resultats_statut="non vérifié") == "non vérifié"
+    assert c(prochains_resultats="2027-01-28", resultats_statut="annoncée") == "2027-01-28 (annoncée, 24 j)"
+    assert "PAS DE GO" in c(prochains_resultats="2027-01-14", resultats_statut="estimée")
+
+
+FEES = CFG | {"frais": {"actif": True, "courtage_pct": 0.1, "courtage_min": 0, "change_pct": 0.15, "ttf_active": True, "ttf_pct": 0.4}}
+fees = lambda **k: FEES | {"frais": FEES["frais"] | k}
+
+
+def test_frais_par_ordre():
+    assert costs.order_cost(1000, "EUR", FEES, "SAP.DE", achat=True) == 1
+    assert costs.order_cost(1000, "USD", FEES, "V", achat=True) == 2.5
+    assert costs.order_cost(1000, "EUR", FEES, "SAN.PA", achat=True) == 5  # courtage + TTF
+    assert costs.order_cost(1000, "EUR", FEES, "SAN.PA") == 1  # pas de TTF à la vente
+    assert costs.order_cost(1000, "EUR", FEES, "ERF.PA", achat=True) == 1  # siège au Luxembourg
+    assert costs.order_cost(1000, "EUR", fees(ttf_active=False), "SAN.PA", achat=True) == 1
+    assert costs.order_cost(1000, "EUR", fees(courtage_pct=0, courtage_min=2), "V") == 2  # forfait
+    assert costs.order_cost(1000, "USD", fees(actif=False), "V") == costs.order_cost(1000, "USD", CFG, "V") == 0
+
+
+def test_pnl_net_et_r_brut():
+    p = held(devise="USD", frais_entree=2.5)
+    assert play(p, (110, 121, 109, 118), config=FEES)[2:] == (200, 2)  # brut inchangé
+    assert (p["frais"], p["pnl_net"]) == (5.5, 194.5)  # 2,50 à l'achat + 0,25 % de 1 200 à la vente
+
+
+def test_frais_au_prorata_des_sorties_partielles():
+    p = held(tp1=110.0, tp1_pct=50.0, frais_entree=1.0)
+    play(p, (105, 111, 104, 109), config=FEES)
+    assert (p["statut"], p["frais"], p["pnl_net"]) == ("OPEN", 1.05, 48.95)  # 0,50 + 0,55
+    play(p, (121, 122, 119, 120), start=7, config=FEES)
+    assert p["frais"] == 2.15 or p["frais"] == 2.16  # + 0,50 + 0,1 % de 605
+    assert p["pnl_net"] == pytest.approx(p["pnl"] - p["frais"])
+
+
+def test_frais_d_entree_enregistres(jr, monkeypatch):
+    monkeypatch.setattr(risk, "load_config", lambda: FEES)
+    assert journal.add(order(ticker="SAN.PA"))["frais_entree"] == 5
+    assert journal.add(order(ticker="Z", sens="short", stop=110, target=80, secteur="S"))["frais_entree"] == 1
+    r = journal.close(Namespace(id=1, exit=100, raison="discretion", quantite=None, fx=None, lecons=None, date="2026-01-12"))
+    assert (r["pnl"], r["pnl_net"], r["r_multiple"]) == (0, -6, 0)
+    assert journal.read()[0]["pnl_net"] == -6
+
+
+def test_frais_du_plan():
+    c = costs.plan_costs(ev(), "USD", FEES)  # 10 titres, 100 / 90 / 120
+    assert (c["entree"], c["aller_retour_au_stop"], c["aller_retour_a_l_objectif"]) == (2.5, 4.75, 5.5)
+    assert c["perte_au_stop_nette"] == 104.75 and c["ratio_rr_net"] == round(194.5 / 104.75, 2)
+    assert costs.plan_costs(ev(stop=105), "USD", FEES) is None
+
+
+BE = CFG | {"gestion": {"breakeven_actif": True, "breakeven_r": 1.0, "trailing_actif": True, "trailing_mm": [2, 3]}}
+
+
+def test_breakeven_a_partir_de_la_seance_suivante():
+    p = held()
+    # +1 R touché en séance, puis clôture sous l'entrée : le stop ne bouge que pour le lendemain
+    assert play(p, (105, 110, 95, 99), config=BE)[0] == "OPEN"
+    assert (p["stop_actuel"], p["stop_initial"], p["breakeven_date"]) == (100, 90, "2026-01-06")
+    assert play(p, (103, 104, 99, 101), start=7, config=BE) == ("CLOSED_SL", 100, 0, 0)
+
+
+def test_breakeven_gap_seuil_et_desactivation():
+    p = held()
+    assert play(p, (105, 110, 104, 109), (97, 98, 96, 97), config=BE)[:2] == ("CLOSED_SL", 97)  # gap : sortie à l'Open
+    p = held()
+    play(p, (105, 109.9, 104, 109), config=BE)
+    assert p["stop_actuel"] == 90 and not p["breakeven_date"]
+    half = BE | {"gestion": BE["gestion"] | {"breakeven_r": 1.5}}
+    play(p, (109, 114, 108, 113), start=7, config=half)
+    assert p["stop_actuel"] == 90
+    play(p, (113, 115, 112, 114), start=8, config=half)
+    assert p["stop_actuel"] == 100
+    p = held()
+    play(p, (105, 112, 104, 109))  # sans bloc « gestion »
+    assert p["stop_actuel"] == 90
+
+
+def test_breakeven_short_et_jour_d_entree():
+    p = held(sens="short", stop_initial=110.0, stop_actuel=110.0, objectif=80.0)
+    play(p, (95, 96, 90, 92), config=BE)
+    assert p["stop_actuel"] == 100
+    p = held()
+    play(p, (100, 112, 99, 105), start=5, config=BE)  # le plus haut a pu précéder l'achat
+    assert p["stop_actuel"] == 90
+
+
+def test_breakeven_respecte_les_stops_du_trader():
+    p = held(stop_actuel=104.0, stop_precedent=90.0, stop_date="2026-01-06")
+    play(p, (105, 111, 104.5, 109), config=BE)
+    assert p["stop_actuel"] == 104  # jamais redescendu
+    # Stop remonté à 95 le 8, séances du 6 et du 7 rattrapées ensuite : 90 vaut encore pour elles
+    p = held(stop_actuel=95.0, stop_precedent=90.0, stop_date="2026-01-08")
+    play(p, (105, 111, 104, 109), (100, 101, 92, 99), config=BE)
+    assert (p["statut"], p["stop_actuel"], p["stop_precedent"]) == ("OPEN", 95, 90)
+    play(p, (100, 103, 99, 102), start=8, config=BE)
+    assert (p["stop_actuel"], p["stop_date"]) == (100, "2026-01-08")
+
+
+def test_trailing_position_en_gain_sous_sa_moyenne():
+    s = lambda *x: pd.Series(x, index=pd.date_range("2026-01-06", periods=len(x)), dtype=float)
+    t = lambda closes, g=BE["gestion"], **k: [x["mm"] for x in check_exits.trailing(held(**k), closes, g)]
+    assert t(s(110, 120, 112)) == ["MM2", "MM3"]
+    assert t(s(105, 120, 113)) == ["MM2"]
+    assert t(s(110, 111, 112)) == [] and t(s(110, 105, 99)) == []  # au-dessus ; en perte
+    assert t(s(120, 112)) == ["MM2"]  # historique trop court pour MM3
+    assert t(s(110, 120, 112), {}) == []
+    assert t(s(90, 80, 88), sens="short", stop_initial=110.0) == ["MM2", "MM3"]
+
+
+def test_alerte_trailing_une_seule_fois():
+    x = lambda d: [{"id": 1, "ticker": "V", "mm": "MM20", "niveau": 118, "cloture": 112, "date": d, "r_latent": 1.2}]
+    e, s = alerts.detect([], {}, [], VIDE, x("2026-01-06"))
+    assert names(e) == ["V sous MM20"] and "+1.20 R" in e[0]["detail"]
+    assert alerts.detect([], {}, [], s, x("2026-01-07"))[0] == []
+    assert names(alerts.detect([], {}, [], s, x("2026-01-30"))[0]) == ["V sous MM20"]
+
+
+def test_extension_de_watchlist_silencieuse():
+    old = VIDE | {"suivis": ["A"]}
+    e, s = alerts.detect([cand("A"), cand("NEUF")], {"NEUF": ("cassure", 101.0)}, [], old)
+    assert names(e) == ["A 8/8"] and s["suivis"] == ["A", "NEUF"]
+    assert names(alerts.detect([cand("NEUF", day="2026-01-06")], {"NEUF": ("cassure", 1.0)}, [], s)[0]) == []
+
+
+def test_stats_journal_vide():
+    for rows, k in (([], "0 ouvert"), ([held()], "1 ouvert")):
+        text = stats.render(stats.summary(rows, CFG))
+        assert "Aucun trade clôturé" in text and k in text
+
+
+def test_stats_brut_net_et_devises():
+    t = lambda i, r, pnl, frais, devise: held(id=i, statut="CLOSED_TP", r_multiple=r, pnl=pnl, pnl_net=pnl - frais, frais=frais,
+                                              devise=devise, date_sortie=f"2026-01-{10 + i}")
+    s = stats.summary([t(1, 2, 200, 5, "EUR"), t(2, 0, 2, 5, "USD"), t(3, -1, -100, 5, "USD"), held(id=4, devise="USD")], CFG)
+    assert (s["trades_clos"], s["trades_ouverts"], s["frais_total"]) == (3, 1, 15)
+    assert (s["pnl_total"], s["pnl_total_net"]) == (102, 87)
+    assert (s["profit_factor"], s["profit_factor_net"]) == (2.02, round(195 / 108, 2))
+    assert (s["max_drawdown_montant"], s["max_drawdown_montant_net"]) == (100, 108)
+    assert s["max_drawdown_pct_capital_reference_net"] == 1.08
+    assert s["par_devise"]["USD"] == {"clotures": 2, "ouverts": 1, "winrate_net_pct": 0, "r_moyen": -0.5, "pnl_net": -108}
+    text = stats.render(s)
+    assert "échantillon" in text.lower() and "|USD|2|1|" in text
+
+
+def test_stats_sans_perte():
+    s = stats.summary([held(statut="CLOSED_TP", r_multiple=2.0, pnl=200.0, date_sortie="2026-01-12")], CFG)
+    assert s["profit_factor"] is None and "|Profit factor|N/A|N/A|" in stats.render(s)
+
+
+def test_watchlist_propre():
+    w = market.watchlist()
+    flat = [t for g in w["groupes"].values() for t in g]
+    assert 150 <= len(flat) <= 180 and len(flat) == len(set(flat))
+    assert costs.ttf_tickers() <= set(flat) and not {"ERF.PA", "ENX.PA", "AIR.PA"} & costs.ttf_tickers()
+
+
+@pytest.fixture
+def yahoo(monkeypatch):
+    """Faux Yahoo : `fail` donne, par passage, les titres muets (ou une exception)."""
+    state = Namespace(calls=[], sleeps=[], fail=[], clock=0.0)
+
+    def download(part, **k):
+        f = state.fail[len(state.calls)] if len(state.calls) < len(state.fail) else ()
+        state.calls.append(list(part))
+        if isinstance(f, Exception):
+            raise f
+        idx = pd.date_range("2026-01-05", periods=3)
+        return pd.concat({t: pd.DataFrame(1.0, index=idx, columns=market.COLS) for t in part if t not in f}, axis=1)
+    monkeypatch.setattr(market.yf, "download", download)
+    monkeypatch.setattr(market.time, "monotonic", lambda: state.clock)
+
+    def sleep(s):
+        state.sleeps.append(s)
+        state.clock += s
+    monkeypatch.setattr(market.time, "sleep", sleep)
+    monkeypatch.setattr(market, "_BATCH", {})
+    return state
+
+
+def test_collecte_ne_redemande_que_les_manquants(yahoo):
+    yahoo.fail = [("^VIX",)]
+    assert market.preload(["^VIX", "^TNX"]) == [] and yahoo.calls == [["^TNX", "^VIX"], ["^VIX"]]
+
+
+def test_collecte_survit_aux_pannes_et_au_budget(yahoo):
+    class YFRateLimitError(Exception):
+        pass
+    yahoo.fail = [YFRateLimitError()] * 9
+    assert market.preload(["^VIX"]) == ["^VIX"] and len(yahoo.calls) == 3 and 30 in yahoo.sleeps
+    yahoo.calls.clear()
+    assert market.preload(["^VIX"], budget_s=20) == ["^VIX"] and len(yahoo.calls) == 1  # n'attend pas au-delà du budget

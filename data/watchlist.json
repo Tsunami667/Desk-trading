@@ -7,15 +7,30 @@
       "KER.PA", "LR.PA", "MC.PA", "ML.PA", "OR.PA", "ORA.PA", "PUB.PA", "RI.PA", "RMS.PA", "RNO.PA",
       "SAF.PA", "SAN.PA", "SGO.PA", "STLAP.PA", "STMPA.PA", "SU.PA", "TTE.PA", "URW.PA", "VIE.PA", "MT.AS"
     ],
+    "SBF 120 hors CAC 40": [
+      "AF.PA", "ALO.PA", "AMUN.PA", "BIM.PA", "DIM.PA", "EDEN.PA", "GET.PA", "GFC.PA", "GTT.PA", "IPN.PA",
+      "LI.PA", "NEX.PA", "RXL.PA", "SCR.PA", "SOI.PA", "SPIE.PA", "SW.PA", "TEP.PA", "VK.PA"
+    ],
+    "Allemagne": [
+      "ADS.DE", "ALV.DE", "BAS.DE", "BAYN.DE", "BMW.DE", "CBK.DE", "DB1.DE", "DBK.DE", "DHL.DE", "DTE.DE",
+      "ENR.DE", "EOAN.DE", "IFX.DE", "MBG.DE", "MUV2.DE", "RHM.DE", "RWE.DE", "SAP.DE", "SIE.DE", "VOW3.DE"
+    ],
+    "Pays-Bas": [
+      "ABN.AS", "AD.AS", "ADYEN.AS", "ASM.AS", "ASML.AS", "BESI.AS", "HEIA.AS", "INGA.AS", "PRX.AS", "WKL.AS"
+    ],
     "US tech": [
       "AAPL", "MSFT", "NVDA", "AVGO", "AMD", "ORCL", "CRM", "ADBE", "NOW", "INTU",
       "CSCO", "QCOM", "TXN", "AMAT", "LRCX", "MU", "KLAC", "PANW", "CRWD", "PLTR",
-      "ANET", "INTC"
+      "ANET", "INTC", "MRVL", "DELL", "STX", "WDC", "APP", "ADI", "IBM", "APH",
+      "SNPS", "FTNT"
     ],
     "US large caps": [
       "GOOGL", "AMZN", "META", "TSLA", "NFLX", "JPM", "V", "MA", "BAC", "GS",
       "LLY", "UNH", "JNJ", "ABBV", "MRK", "WMT", "COST", "PG", "KO", "HD",
-      "MCD", "XOM", "CVX", "CAT", "GE", "BA", "HON"
+      "MCD", "XOM", "CVX", "CAT", "GE", "BA", "HON", "GEV", "BRK-B", "TMO",
+      "PEP", "UBER", "C", "AMGN", "MS", "VZ", "BKNG", "WFC", "LIN", "PM",
+      "ETN", "GILD", "TJX", "CEG", "NEE", "ISRG", "RTX", "TMUS", "AXP", "ABT",
+      "COP", "NKE", "DIS", "BLK"
     ]
   },
   "filtre": {

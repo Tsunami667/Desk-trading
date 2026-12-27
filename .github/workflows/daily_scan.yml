@@ -23,7 +23,7 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 12
     steps:
       - name: Vérifier la saison
         id: saison
@@ -46,6 +46,7 @@ jobs:
 
       - name: Scanner la watchlist
         id: scan
+        timeout-minutes: 8
         if: steps.saison.outputs.ok == 'true'
         run: |
           pip install --quiet -r requirements.txt

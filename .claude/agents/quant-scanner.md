@@ -27,7 +27,6 @@ python3 scripts/risk_engine.py perf
 ```bash
 python3 scripts/risk_engine.py heat
 python3 scripts/risk_engine.py secteurs TOP1 TOP2 ...
-python3 scripts/risk_engine.py perf
 ```
 
 Ne lis jamais `data/last_scan.md` en entier ni les fichiers de `data/prices/` : le tableau complet n'a rien à faire dans la conversation. Pour un titre hors Top : `grep '^|TICKER|' data/last_scan.md`.
@@ -36,7 +35,7 @@ Si un module Python manque : `pip install -r requirements.txt`, puis relance. N'
 
 ## Restitution
 
-En **mode brief**, le chef de desk a déjà la sortie de `scan.py` (régime, Top, fondamentaux). Ne la reproduis pas : rends seulement les points 4 et 5 ci-dessous. En **mode ticker**, rends tout.
+En **mode brief**, le chef de desk a déjà la sortie de `scan.py` (régime, Top, fondamentaux). Ne la reproduis pas : rends seulement les points 4 (sans les statistiques) et 5 ci-dessous. En **mode ticker**, rends tout.
 
 0. **Source et horodatage** : source, heure du relevé, heure des cours US et Paris, EUR/USD, recopiés tels quels.
 1. **Régime** : libellé, SPY et QQQ face à MM50 et MM200, VIX, puis le contexte (IWM, CAC 40, Euro Stoxx 50, 10 ans US).

@@ -4,7 +4,8 @@
   python3 scripts/risk_engine.py secteurs AAPL MSFT  # corrélations 90 j par secteur (positions incluses), et limites
   python3 scripts/risk_engine.py perf    # winrate, expectancy, drawdown, Sharpe, Kelly
   python3 scripts/risk_engine.py plan --ticker AAPL --entry 200 --target 224 \\
-      [--stop 191 | --support 193 | --stop-atr 1.5] [--tp1 214 --tp1-pct 50] [--sens short]
+      [--stop 191 | --support 193 | --stop-atr 1.5] [--tp1 214 --tp1-pct 50] [--sens short] \
+      [--resultats 2027-01-28 --resultats-source https://site-investisseurs...]
 
 `plan` rend un verdict GO, WATCHLIST ou VETO. Stop : --stop (niveau exact), --support (0,25 ATR au-delà du support structurel) ou
 --stop-atr (multiple d'ATR14, `stop_atr_defaut` si rien n'est précisé).
@@ -19,11 +20,15 @@ import math
 import sys
 from datetime import date
 from pathlib import Path
+from urllib.parse import urlparse
 
 import numpy as np
 
 CONFIG = Path(__file__).resolve().parent.parent / "data" / "portfolio.json"
 EPS = 1e-9
+# Sites qui recopient ou estiment des dates : jamais une source officielle.
+AGREGATEURS = ("yahoo.", "investing.com", "marketbeat.", "nasdaq.com", "zacks.", "tipranks.", "boursorama.",
+               "zonebourse.", "marketscreener.", "tradingview.", "earningswhispers.", "google.")
 
 
 def load_config() -> dict:
@@ -181,7 +186,7 @@ def verdict(vetos, reserves) -> str:
     return "VETO" if vetos else "WATCHLIST" if reserves else "GO"
 
 
-def market_checks(sens: str, regime: str, m: dict, entree: float, config: dict, today: date) -> tuple[list, list]:
+def market_checks(sens: str, regime: str, m: dict, entree: float) -> tuple[list, list]:
     """Conditions de marché : (réserves => WATCHLIST, simples alertes)."""
     reserves, alertes = [], []
     if sens == "long":
@@ -199,13 +204,49 @@ def market_checks(sens: str, regime: str, m: dict, entree: float, config: dict, 
         reserves.append(f"cours anciens : dernière barre du {m['date_barre']}")
     if abs(entree - m["dernier_prix"]) > m["atr14"]:
         alertes.append(f"entrée à plus de 1 ATR du dernier prix ({m['dernier_prix']})")
-    if m["prochains_resultats"] is None:
-        alertes.append("date des prochains résultats inconnue de Yahoo : à vérifier")
-    else:
-        days = (date.fromisoformat(m["prochains_resultats"]) - today).days
-        if days <= config["resultats_alerte_jours"]:
-            reserves.append(f"résultats dans {days} j ({m['prochains_resultats']}) : gap possible au-delà du stop")
     return reserves, alertes
+
+
+def earnings_check(f: dict, today: date, limit: int, official: tuple | None = None) -> tuple[list, list, list]:
+    """Règle stricte : aucun GO à `limit` jours calendaires ou moins d'une publication.
+
+    `official` : (date, lien) lue sur une source officielle ; elle prime sur Yahoo et peut motiver un veto.
+    Une date Yahoo, même « annoncée », ne donne qu'un WATCHLIST. Une date non vérifiée aussi : on ne peut pas
+    exclure une publication imminente. Renvoie (vetos, réserves, alertes).
+    """
+    yahoo, statut = f["prochains_resultats"], f["resultats_statut"]
+    if official:
+        day, url = official
+        days = (day - today).days
+        if days < 0:
+            raise ValueError(f"date officielle de résultats déjà passée : {day}")
+        gap = [f"Yahoo donne une autre date de résultats ({yahoo}, {statut})"] if yahoo and yahoo != day.isoformat() else []
+        if days <= limit:
+            return [f"résultats dans {days} j ({day}, officiel : {url}), minimum {limit + 1} j"], [], gap
+        return [], [], gap
+    if statut == "sans objet":
+        return [], [], []
+    if yahoo and (days := (date.fromisoformat(yahoo) - today).days) <= limit:
+        return [], [f"résultats dans {days} j ({yahoo}, {statut} selon Yahoo) : pas de GO avant la publication"], []
+    if statut == "non vérifié":
+        return [], [f"date de résultats non vérifiée ({f['resultats_detail']}) : fournir une date officielle"], []
+    return [], [], [f"résultats le {yahoo} ({days} j), date {statut} selon Yahoo, non officielle"]
+
+
+def official_date(day: str | None, url: str | None) -> tuple | None:
+    if not day and not url:
+        return None
+    if not day or not url:
+        raise ValueError("--resultats et --resultats-source vont ensemble")
+    host = urlparse(url).hostname or ""
+    if not url.startswith("https://") or any(x in host for x in AGREGATEURS):
+        raise ValueError(f"source non officielle : {url}")
+    return date.fromisoformat(day), url
+
+
+def net(r: dict) -> float:
+    """PnL après frais ; égal au PnL brut si aucun frais n'a été enregistré."""
+    return r["pnl"] if r.get("pnl_net") is None else r["pnl_net"]
 
 
 def kelly(rs: list[float], min_trades: int) -> dict | None:
@@ -229,7 +270,8 @@ def performance(closed: list[dict], config: dict) -> dict:
     if not n:
         return out
     rs, pnl = np.array([r["r_multiple"] for r in done]), np.array([r["pnl"] for r in done])
-    lost = -pnl[pnl < 0].sum()
+    after = np.array([net(r) for r in done])
+    factor = lambda x: round(float(x[x > 0].sum() / -x[x < 0].sum()), 2) if (x < 0).any() else None
     # Le sommet de départ est 0 : une série qui commence par des pertes est déjà en drawdown.
     dd = lambda x: float((np.maximum.accumulate(np.r_[0, x.cumsum()]) - np.r_[0, x.cumsum()]).max())
     days = (date.fromisoformat(done[-1]["date_sortie"])
@@ -248,11 +290,16 @@ def performance(closed: list[dict], config: dict) -> dict:
         "expectancy_r": round(float(rs.mean()), 2),
         "gain_moyen_r": round(float(rs[rs > 0].mean()), 2) if (rs > 0).any() else None,
         "perte_moyenne_r": round(float(rs[rs < 0].mean()), 2) if (rs < 0).any() else None,
-        "profit_factor": round(float(pnl[pnl > 0].sum() / lost), 2) if lost else None,
-        "pnl_total": round(float(pnl.sum()), 2),
+        "winrate_pct_net": round(float((after > 0).mean() * 100), 1),
+        "profit_factor": factor(pnl), "profit_factor_net": factor(after),
+        "pnl_total": round(float(pnl.sum()), 2), "pnl_total_net": round(float(after.sum()), 2),
+        "frais_total": round(float(pnl.sum() - after.sum()), 2),
+        "expectancy_montant": round(float(pnl.mean()), 2), "expectancy_montant_net": round(float(after.mean()), 2),
         "max_drawdown_r": round(dd(rs), 2),
         "max_drawdown_montant": round(dd(pnl), 2),
+        "max_drawdown_montant_net": round(dd(after), 2),
         "max_drawdown_pct_capital_reference": round(dd(pnl) / capital * 100, 2) if capital else None,
+        "max_drawdown_pct_capital_reference_net": round(dd(after) / capital * 100, 2) if capital else None,
         # Par trade, annualisé par la fréquence des trades ; sans taux sans risque, trades supposés indépendants.
         "sharpe_estime": sharpe,
         "kelly": kelly(rs.tolist(), need),
@@ -364,17 +411,21 @@ def main() -> int:
     g.add_argument("--support", type=float, help="support (résistance pour un short) à protéger")
     g.add_argument("--stop-atr", type=float)
     p.add_argument("--quantite", type=float, help="taille à contrôler (défaut : taille max autorisée)")
+    p.add_argument("--resultats", metavar="AAAA-MM-JJ", help="prochaine publication, lue sur une source officielle")
+    p.add_argument("--resultats-source", metavar="URL", help="lien de cette source (société, SEC, AMF, Euronext)")
     a = parser.parse_args()
     return {"heat": cmd_heat, "secteurs": lambda: cmd_sectors(a.tickers), "perf": cmd_perf, "plan": lambda: cmd_plan(a)}[a.cmd]()
 
 
 def cmd_plan(a) -> int:
+    import costs
     import fundamentals
     import indicators as ind
     import journal
     import market
     import regime
 
+    official = official_date(a.resultats, a.resultats_source)
     c, rows = load_config(), journal.read()
     positions = [r for r in rows if r["statut"] == "OPEN"]
     m, f = ind.metrics(a.ticker), fundamentals.fetch(a.ticker)
@@ -399,9 +450,17 @@ def cmd_plan(a) -> int:
     r["reserves"] += [f"corrélation avec {t} incalculable (historique commun trop court)"
                       for t in others if t not in known]
     reg = regime.compute()["regime"]
-    reserves, alertes = market_checks(a.sens, reg, m | {"prochains_resultats": f["prochains_resultats"]},
-                                      a.entry, c, date.today())
-    r["reserves"] += reserves
+    reserves, alertes = market_checks(a.sens, reg, m, a.entry)
+    vetos, res_dates, al_dates = earnings_check(f, date.today(), c["resultats_alerte_jours"], official)
+    r["vetos"] += vetos
+    r["reserves"] += reserves + res_dates
+    alertes += al_dates
+    r["resultats"] = {"date": official[0].isoformat() if official else f["prochains_resultats"],
+                      "statut": "officielle" if official else f["resultats_statut"],
+                      "source": official[1] if official else "Yahoo Finance"}
+    r["frais_estimes"] = costs.plan_costs(r, m["devise"], c)
+    if r["frais_estimes"] and r["frais_estimes"]["ratio_rr_net"] < c["ratio_rr_min"]:
+        alertes.append(f"R/R net de frais : {r['frais_estimes']['ratio_rr_net']}, sous {c['ratio_rr_min']}")
     fragile = fundamental_alert(f, a.sens)
     if fragile:
         alertes.insert(0, fragile)

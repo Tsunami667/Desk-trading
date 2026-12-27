@@ -24,13 +24,15 @@ import sys
 from datetime import date
 from pathlib import Path
 
+import costs
 import risk_engine
 
 JOURNAL = Path(__file__).resolve().parent.parent / "data" / "journal.csv"
 FIELDS = ["id", "date_entree", "ticker", "secteur", "sens", "quantite", "quantite_restante", "entree", "stop_initial", "stop_actuel",
           "stop_date", "stop_precedent", "tp1", "tp1_pct", "objectif", "atr14", "devise", "fx", "ratio_rr", "risque_montant", "setup", "these", "derogation",
-          "statut", "derniere_verif", "split_date", "tp1_date", "date_sortie", "fx_sortie", "sortie", "raison_sortie", "pnl", "r_multiple", "lecons"]
-NUM = ["stop_precedent", "fx_sortie", "quantite", "quantite_restante", "tp1", "tp1_pct", "entree", "stop_initial", "stop_actuel", "objectif", "atr14", "fx", "ratio_rr",
+          "statut", "derniere_verif", "split_date", "breakeven_date", "tp1_date", "date_sortie", "fx_sortie", "sortie", "raison_sortie", "pnl",
+          "frais_entree", "frais", "pnl_net", "r_multiple", "lecons"]
+NUM = ["frais_entree", "frais", "pnl_net", "stop_precedent", "fx_sortie", "quantite", "quantite_restante", "tp1", "tp1_pct", "entree", "stop_initial", "stop_actuel", "objectif", "atr14", "fx", "ratio_rr",
        "risque_montant", "sortie", "pnl", "r_multiple"]
 
 
@@ -69,9 +71,9 @@ def _find_open(rows, id_):
 
 
 def add(a) -> dict:
-    rows = read()
+    rows, config = read(), risk_engine.load_config()
     v = risk_engine.evaluate(ticker=a.ticker, sens=a.sens, entree=a.entry, stop=a.stop, objectif=a.target,
-                      atr=a.atr, fx=a.fx, tp1=a.tp1, tp1_pct=a.tp1_pct, secteur=a.secteur, config=risk_engine.load_config(), quantite=a.quantite,
+                      atr=a.atr, fx=a.fx, tp1=a.tp1, tp1_pct=a.tp1_pct, secteur=a.secteur, config=config, quantite=a.quantite,
                       positions=[r for r in rows if r["statut"] == "OPEN"])
     if (a.stop - a.entry) * (1 if a.sens == "long" else -1) >= 0:
         raise ValueError("stop du mauvais côté de l'entrée")
@@ -85,6 +87,7 @@ def add(a) -> dict:
         "entree": a.entry, "stop_initial": a.stop, "stop_actuel": a.stop, "objectif": a.target,
         "atr14": a.atr, "devise": a.devise, "fx": a.fx, "ratio_rr": v["ratio_rr"],
         "risque_montant": round(abs(a.entry - a.stop) * a.quantite * a.fx, 2),
+        "frais_entree": costs.order_cost(a.entry * a.quantite * a.fx, a.devise, config, a.ticker, a.sens == "long"),
         "setup": a.setup, "these": a.these, "statut": "OPEN",
         "derogation": f"{a.derogation} [{' ; '.join(v['vetos'])}]" if v["vetos"] else None,
     }
@@ -104,8 +107,11 @@ def move_stop(a) -> dict:
     return r
 
 
-def apply_exit(r: dict, price: float, q: float, day: str, fx: float, raison: str) -> None:
-    """Solde `q` titres de la ligne `r`, sur place. PnL, R et prix de sortie moyen se cumulent."""
+def apply_exit(r: dict, price: float, q: float, day: str, fx: float, raison: str, config: dict) -> None:
+    """Solde `q` titres de la ligne `r`, sur place. PnL, frais, R et prix de sortie moyen se cumulent.
+
+    `pnl` et `r_multiple` sont bruts ; `pnl_net` retire les frais estimés, ceux d'entrée au prorata.
+    """
     sign = 1 if r["sens"] == "long" else -1
     done = r["quantite"] - r["quantite_restante"]
     move = (price - r["entree"]) * sign
@@ -116,6 +122,9 @@ def apply_exit(r: dict, price: float, q: float, day: str, fx: float, raison: str
           "pnl": round((r["pnl"] or 0) + (price * fx - r["entree"] * r["fx"]) * sign * q, 2),
           "r_multiple": round((r["r_multiple"] or 0)
                               + move / abs(r["entree"] - r["stop_initial"]) * q / r["quantite"], 4)}
+    r["frais"] = round((r["frais"] or 0) + (r["frais_entree"] or 0) * q / r["quantite"]
+                       + costs.order_cost(price * fx * q, r["devise"], config), 2)
+    r["pnl_net"] = round(r["pnl"] - r["frais"], 2)
     if r["quantite_restante"] == 0:
         r["statut"] = {"stop": "CLOSED_SL", "objectif": "CLOSED_TP"}.get(raison, "CLOSED")
 
@@ -130,7 +139,7 @@ def close(a) -> dict:
     q = r["quantite_restante"] if a.quantite is None else a.quantite
     if not 0 < q <= r["quantite_restante"]:
         raise ValueError(f"quantité à solder invalide (reste {r['quantite_restante']:g})")
-    apply_exit(r, a.exit, q, a.date, a.fx or r["fx"], a.raison)
+    apply_exit(r, a.exit, q, a.date, a.fx or r["fx"], a.raison, risk_engine.load_config())
     r["lecons"] = a.lecons or r["lecons"]
     write(rows)
     return r

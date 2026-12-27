@@ -1,10 +1,11 @@
 """Alertes du scan quotidien, transmises par Issue GitHub. Appelé par `scan.py --alertes DOSSIER`.
 
-Trois événements, signalés une seule fois :
+Quatre événements, signalés une seule fois :
   - un trade fictif clôturé au stop ou à l'objectif (CLOSED_SL, CLOSED_TP) ;
   - un titre éligible qui passe à 8/8 au template de tendance ;
   - un titre du Top qui approche de sa cassure (à 0,5 ATR ou moins du plus haut des 20 séances
-    précédentes) ou qui clôture au-dessus.
+    précédentes) ou qui clôture au-dessus ;
+  - une position en gain qui clôture sous sa MM20 ou MM50.
 « Nouveau » = pas vu dans cet état depuis MEMOIRE_JOURS : un titre qui oscille autour d'un seuil ne
 déclenche pas une alerte par soir. La mémoire est dans data/alert_state.json ; au tout premier
 passage, elle est remplie en silence pour les titres (pas pour les trades clôturés).
@@ -14,6 +15,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import market
+import risk_engine
 
 STATE = market.DATA / "alert_state.json"
 MEMOIRE_JOURS = 10
@@ -28,10 +30,15 @@ def breakout(df, atr: float) -> tuple[str | None, float]:
     return ("proche" if level - close <= 0.5 * atr else None), level
 
 
-def detect(rows: list[dict], breakouts: dict, trades: list[dict], state: dict | None) -> tuple[list[dict], dict]:
+def detect(rows: list[dict], breakouts: dict, trades: list[dict], state: dict | None,
+           trailing: list[dict] = ()) -> tuple[list[dict], dict]:
     """Fonction pure. `breakouts` : {ticker du Top: (état, niveau)}. Renvoie (événements, nouvel état)."""
     first, old = state is None, state or {}
-    events, new = [], {"soldes": [], "template": {}, "cassure": {}, "proche": {}}
+    events, new = [], {"soldes": [], "template": {}, "cassure": {}, "proche": {}, "trailing": {}}
+    dates = {m["ticker"]: m["date_barre"] for m in rows}
+    # Un titre qui vient d'entrer dans la watchlist est mémorisé en silence : il n'y a pas de « veille ».
+    known_before = old.get("suivis")
+    new["suivis"] = sorted(set(known_before or []) | dates.keys())
     for t in trades:
         if t["statut"] not in ("CLOSED_SL", "CLOSED_TP"):
             continue
@@ -40,14 +47,13 @@ def detect(rows: list[dict], breakouts: dict, trades: list[dict], state: dict | 
         if key not in old.get("soldes", []):
             events.append({"titre": f"{t['ticker']} {t['statut'][-2:]} touché",
                            "detail": f"trade {t['id']} clôturé le {t['date_sortie']} à {t['sortie']} : "
-                                     f"{t['pnl']:+.2f} €, {t['r_multiple']:+.2f} R (simulé)"})
+                                     f"{risk_engine.net(t):+.2f} € net de frais, {t['r_multiple']:+.2f} R (simulé)"})
 
     def seen(kind: str, ticker: str, day: str) -> bool:
         last = old.get(kind, {}).get(ticker)
         new[kind][ticker] = day
-        return first or (last is not None and _age(last, day) <= MEMOIRE_JOURS)
+        return first or (known_before is not None and ticker not in known_before) or (last is not None and _age(last, day) <= MEMOIRE_JOURS)
 
-    dates = {m["ticker"]: m["date_barre"] for m in rows}
     for ticker, (kind, level) in breakouts.items():
         if kind is None:
             continue
@@ -66,8 +72,17 @@ def detect(rows: list[dict], breakouts: dict, trades: list[dict], state: dict | 
         if m["exclu"] is None and m["template_tendance"]["conforme"] and not seen("template", m["ticker"], m["date_barre"]):
             events.append({"titre": f"{m['ticker']} 8/8", "detail": f"passe à 8/8 au template, score {m['score']}"})
 
+    for x in trailing:
+        key = f"{x['id']}:{x['mm']}"
+        last = old.get("trailing", {}).get(key)
+        new["trailing"][key] = x["date"]
+        if last is None or _age(last, x["date"]) > MEMOIRE_JOURS:
+            events.append({"titre": f"{x['ticker']} sous {x['mm']}",
+                           "detail": f"trade {x['id']} en gain ({x['r_latent']:+.2f} R latent) : clôture {x['cloture']} du "
+                                     f"mauvais côté de la {x['mm']} ({x['niveau']}). Sortie partielle ou totale à décider"})
+
     latest = max(dates.values(), default=None)
-    for kind in ("template", "cassure", "proche"):  # un titre absent ce soir reste en mémoire quelques jours
+    for kind in ("template", "cassure", "proche", "trailing"):  # un titre absent ce soir reste en mémoire quelques jours
         for t, day in old.get(kind, {}).items():
             if t not in new[kind] and latest and _age(day, latest) <= MEMOIRE_JOURS:
                 new[kind][t] = day
@@ -91,11 +106,12 @@ def body(events: list[dict], summary: str) -> str:
             f"tout candidat passe par le `risk-manager`.\n\n---\n{summary.strip()}\n\nTableau complet : `data/last_scan.md`\n")
 
 
-def prepare(out: Path, rows: list[dict], top: list[dict], trades: list[dict], summary: str, day: date) -> list[dict]:
+def prepare(out: Path, rows: list[dict], top: list[dict], trades: list[dict], summary: str, day: date,
+            trailing: list[dict] = ()) -> list[dict]:
     """Met la mémoire à jour ; écrit titre.txt et corps.md dans `out` seulement s'il y a du nouveau."""
     state = json.loads(STATE.read_text(encoding="utf-8")) if STATE.exists() else None
     levels = {m["ticker"]: breakout(market.load(m["ticker"])["df"], m["atr14"]) for m in top}
-    events, new = detect(rows, levels, trades, state)
+    events, new = detect(rows, levels, trades, state, trailing)
     STATE.write_text(json.dumps(new, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     if events:
         out.mkdir(parents=True, exist_ok=True)

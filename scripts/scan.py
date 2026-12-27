@@ -15,17 +15,21 @@ import argparse
 import hashlib
 import re
 import sys
+import time
 from datetime import timedelta
 
 import pandas as pd
 
 import alerts
 import check_exits
+import costs
 import fundamentals
 import indicators as ind
 import journal
 import market
 import regime
+import risk_engine
+import stats
 
 OUT = market.DATA / "last_scan.md"
 FULL = "## Tableau complet"
@@ -85,7 +89,7 @@ def rank(rows: list[dict], f: dict) -> tuple[list[dict], list[dict]]:
 def fingerprint() -> str:
     """Change si la watchlist, le journal ou un script change : un vieux scan n'est alors plus valable."""
     h = hashlib.sha256()
-    for p in (market.WATCHLIST, journal.JOURNAL, *sorted(market.Path(__file__).parent.glob("*.py"))):
+    for p in (market.WATCHLIST, journal.JOURNAL, risk_engine.CONFIG, costs.TTF, *sorted(market.Path(__file__).parent.glob("*.py"))):
         h.update(p.read_bytes())
     return h.hexdigest()[:12]
 
@@ -125,6 +129,16 @@ def quality_cell(fd: dict) -> str | None:
     return f"{note}{fd['etiquette_fonda']} ({fd['criteres_notes']})"
 
 
+def earnings_cell(fd: dict, today: str, limit: int) -> str:
+    """« 2027-01-28 (annoncée, 32 j) », ou « non vérifié ». En gras si la publication interdit un GO."""
+    day, statut = fd.get("prochains_resultats"), fd.get("resultats_statut") or "non vérifié"
+    if not day:
+        return statut
+    days = (pd.Timestamp(day) - pd.Timestamp(today)).days
+    text = f"{day} ({statut}, {days} j)"
+    return f"**{text} : PAS DE GO**" if days <= limit else text
+
+
 def fonda_cells(fd: dict) -> list:
     v = lambda k: "N/A" if fd.get(k) is None else fd[k]
     return [fd.get("forward_pe"), fd.get("peg"), f"{v('croissance_ca_yoy_pct')} / {v('croissance_bpa_yoy_pct')}",
@@ -139,8 +153,8 @@ def positions_section(rows: list[dict], checked: dict, today: str) -> str:
     closed = [r for r in rows if r["statut"].startswith("CLOSED") and (r["date_sortie"] >= since or r["id"] in checked["ids_soldes"])]
     if closed:
         out += ["**Trades clôturés récemment**\n",
-                _t(["id", "Ticker", "Statut", "Sortie le", "Entrée", "Sortie (moy.)", "PnL €", "R"],
-                   [[r["id"], r["ticker"], f"**{r['statut']}**", r["date_sortie"], r["entree"], r["sortie"], r["pnl"],
+                _t(["id", "Ticker", "Statut", "Sortie le", "Entrée", "Sortie (moy.)", "PnL brut €", "Frais €", "PnL net €", "R brut"],
+                   [[r["id"], r["ticker"], f"**{r['statut']}**", r["date_sortie"], r["entree"], r["sortie"], r["pnl"], r["frais"], r["pnl_net"],
                      round(r["r_multiple"], 2)] for r in closed]) + "\n"]
     table = []
     for p in (r for r in rows if r["statut"] == "OPEN"):
@@ -156,7 +170,11 @@ def positions_section(rows: list[dict], checked: dict, today: str) -> str:
         price, atr, sign = float(df["Close"].iloc[-1]), float(ind.atr(df).iloc[-1]), 1 if p["sens"] == "long" else -1
         to_stop, to_goal = (price - p["stop_actuel"]) * sign / atr, (p["objectif"] - price) * sign / atr
         note = [x for ok, x in ((to_stop <= 1, "**PROCHE DU STOP**"), (to_goal <= 1, "**PROCHE DE L'OBJECTIF**"),
-                                (p["tp1_date"], f"TP1 soldé le {p['tp1_date']}")) if ok]
+                                (p["tp1_date"], f"TP1 soldé le {p['tp1_date']}"),
+                                (p["breakeven_date"], f"breakeven actif depuis le {p['breakeven_date']}")) if ok]
+        note += [f"**CLÔTURE SOUS {x['mm']}** ({x['niveau']}) : sortie à décider" if sign == 1 else
+                 f"**CLÔTURE AU-DESSUS DE {x['mm']}** ({x['niveau']}) : sortie à décider"
+                 for x in checked["trailing"] if x["id"] == p["id"]]
         latent = (price - p["entree"]) * sign / abs(p["entree"] - p["stop_initial"])
         table.append([p["id"], p["ticker"], p["sens"], round(price, 2), p["entree"], p["stop_actuel"], p["objectif"],
                       round(to_stop, 1), round(to_goal, 1), round(latent, 2), ", ".join(note) or "RAS"])
@@ -170,7 +188,7 @@ def positions_section(rows: list[dict], checked: dict, today: str) -> str:
     return "\n".join(out)
 
 
-def render(reg: dict, top: list[dict], rows: list[dict], funds: dict, positions: str, errors: list[str],
+def render(reg: dict, top: list[dict], rows: list[dict], funds: dict, positions: str, performance: str, errors: list[str],
            stamps: dict, f: dict) -> str:
     c = reg["contexte"]
     b = lambda x: f"{x['cloture']} ({'>' if x['sup_mm50'] else '<'} MM50, {'>' if x['sup_mm200'] else '<'} MM200)" if x else "N/A"
@@ -183,8 +201,10 @@ def render(reg: dict, top: list[dict], rows: list[dict], funds: dict, positions:
         f"Paris du {stamps['paris'] or 'N/A'} · EUR/USD {c['EURUSD=X']['cloture'] if c['EURUSD=X'] else 'N/A'} "
         f"({stamps['fx'] or 'N/A'})  ",
         f"Barres du {dates[0]}" + (f" au {dates[-1]}" if len(dates) > 1 else "") + ". Scan automatique, sans avis : "
-        "le score trie les titres à regarder, il ne recommande rien.\n",
+        "le score trie les titres à regarder, il ne recommande rien.  ",
+        f"Collecte : {len(rows)}/{stamps['demandes']} titres en {stamps['duree_s']} s.\n",
         positions,
+        performance,
         f"## Régime : {reg['regime']}\n",
         f"SPY {b(reg['SPY'])} · QQQ {b(reg['QQQ'])} · IWM {b(c['IWM'])} · VIX {reg['VIX']['niveau']}  ",
         f"CAC 40 {b(c['^FCHI'])} · Euro Stoxx 50 {b(c['^STOXX50E'])} · 10 ans US {c['^TNX']['cloture'] if c['^TNX'] else 'N/A'} %\n",
@@ -194,7 +214,7 @@ def render(reg: dict, top: list[dict], rows: list[dict], funds: dict, positions:
         head = ["Ticker", "Secteur", "Score", "Score Fonda", "Valo (Fwd P/E)", "PEG", "CA / BPA YoY %",
                 "Marge op / ROE %", "Dette/FP", "FCF", "Setup", "Clôture", "ATR14", "Template", "RS indice local", "RS autres",
                 "Mom 6M/12M %", "RSI", "MACD hausse", "ATR5/20", "Squeeze", "Vol rel", "MM20", "MM50", "MM200",
-                "Haut 20j", "Bas 20j", "Haut 52s", "Résultats (est.)"]
+                "Haut 20j", "Bas 20j", "Haut 52s", "Résultats"]
         body = []
         for m in top:
             fd = funds.get(m["ticker"], {})
@@ -204,7 +224,7 @@ def render(reg: dict, top: list[dict], rows: list[dict], funds: dict, positions:
                          f"{m['momentum']['tsmom_6m_pct']} / {m['momentum']['tsmom_12m_pct']}", m["rsi14"],
                          m["macd_histogramme_en_hausse"], m["compression"]["ratio_atr5_atr20"],
                          m["compression"]["bollinger_squeeze"], m["volume_relatif_20j"], m["mm20"], m["mm50"], m["mm200"],
-                         m["plus_haut_20j"], m["plus_bas_20j"], m["plus_haut_52s"], fd.get("prochains_resultats")])
+                         m["plus_haut_20j"], m["plus_bas_20j"], m["plus_haut_52s"], earnings_cell(fd, stamps["releve"][:10], stamps["resultats_jours"])])
         # Une colonne par titre : plus lisible et plus court qu'une ligne de 22 cellules.
         out += [_t(["Métrique"] + [r[0] for r in body], [[h] + [r[i] for r in body] for i, h in enumerate(head) if i]) + "\n"]
         weak = [f"{t} : " + ", ".join(d["signaux_fragilite"] or d["criteres_faibles"])
@@ -235,6 +255,7 @@ def render(reg: dict, top: list[dict], rows: list[dict], funds: dict, positions:
 
 def run(alert_dir=None) -> str:
     # Avant le lot : la vérification lit chaque position seule, avec ses splits.
+    start = time.monotonic()
     w, checked = market.watchlist(), check_exits.run()
     f = {"template_min": 6, "liquidite_min_millions": 10, "top_min": 5, "top_max": 8,
          "score_min_au_dela_du_top_min": 70} | w["filtre"]
@@ -250,7 +271,8 @@ def run(alert_dir=None) -> str:
         except Exception as e:
             errors.append(f"{t} ({type(e).__name__})")
     if len(rows) < 0.8 * len(tickers):
-        raise ValueError(f"scan incomplet : {len(rows)}/{len(tickers)} titres reçus, last_scan.md inchangé")
+        raise ValueError(f"scan incomplet : {len(rows)}/{len(tickers)} titres reçus, last_scan.md inchangé. "
+                         f"Dernière erreur : {(market.FETCH_ERRORS or ['aucune'])[-1]}")
     ranks = ind.cross_section({m["ticker"]: market.load(m["ticker"])["df"]["Close"] for m in rows})
     for m in rows:
         m["momentum"]["classement_watchlist"] = ranks.get(m["ticker"])
@@ -263,15 +285,17 @@ def run(alert_dir=None) -> str:
         except Exception as e:
             errors.append(f"fondamentaux {m['ticker']} ({type(e).__name__})")
     stamps = {"releve": market.now_utc(), "us": market.quote_time("SPY"), "paris": market.quote_time("^FCHI"),
-              "fx": market.quote_time("EURUSD=X")}
+              "fx": market.quote_time("EURUSD=X"), "demandes": len(tickers), "duree_s": round(time.monotonic() - start),
+              "resultats_jours": risk_engine.load_config()["resultats_alerte_jours"]}
     section = positions_section(journal.read(), checked, stamps["releve"][:10])
-    text = render(reg, top, rows, funds, section, errors, stamps, f)
+    perf = stats.render(stats.summary(journal.read(), risk_engine.load_config()))
+    text = render(reg, top, rows, funds, section, perf, errors, stamps, f)
     tmp = OUT.with_suffix(".tmp")
     tmp.write_text(text, encoding="utf-8")
     tmp.replace(OUT)
     if alert_dir:
         alerts.prepare(market.Path(alert_dir), rows, top, journal.read(), text.split(FULL)[0],
-                       pd.Timestamp.now(tz="Europe/Paris").date())
+                       pd.Timestamp.now(tz="Europe/Paris").date(), checked["trailing"])
     return text
 
 
