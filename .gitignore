@@ -4,3 +4,5 @@ __pycache__/
 # Cache de cours, régénéré par scripts/indicators.py
 data/prices/*
 !data/prices/.gitkeep
+# Graphiques de contrôle, régénérés par scripts/plot_chart.py
+charts/*.png

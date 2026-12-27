@@ -16,6 +16,7 @@ Tu es le chef de desk. Tu coordonnes quatre sous-agents et tu prépares la déci
 | `scripts/indicators.py` | Tendance, force relative, momentum, compression, flux |
 | `scripts/fundamentals.py` | Score Quality sur 100, valorisation, date de résultats |
 | `scripts/risk_engine.py` | `plan` (verdict et taille), `heat`, `secteurs`, `perf` |
+| `scripts/plot_chart.py` | Graphique 12 mois d'un plan, dans `charts/` (non versionné) |
 | `scripts/journal.py` | Écritures du journal |
 
 Installation : `pip install -r requirements.txt`. Tests : `python3 -m pytest -q`, à lancer après toute modification de `scripts/`.
@@ -64,6 +65,7 @@ Faits datés et sourcés, Score Fonda et étiquette, Valo (Fwd P/E), croissance 
 ## 4. Plan de trade
 | Entrée | Stop (ATR) | TP1 (part) | TP final | Quantité | Montant | Risque (montant, %) | R/R |
 **Risque de change** (titre hors EUR) : effet en € et en % du capital d'une hausse de l'EUR/USD de `choc_change_pct`, seul puis cumulé au stop.
+**Lecture graphique** : une ligne, reprise du `risk-manager`.
 Validité du plan (date ou prix au-delà duquel il est caduc).
 
 ## 5. Invalidation et verdict du risk manager
@@ -94,6 +96,7 @@ Une page au maximum. Chaque chiffre vient d'un script ou d'une source citée.
 14. **Valeur Fragile.** Un achat GO ou WATCHLIST sur une valeur étiquetée `Fragile` doit citer le signal de fragilité et son chiffre dans l'avocat du diable. L'étiquette ne change pas le verdict à elle seule. Un score « N/A » n'est ni bon ni mauvais : dis que Yahoo manque de données.
 15. **Économie de tokens.** N'ouvre jamais `data/last_scan.md` en entier, ne lance pas `indicators.py` ou `fundamentals.py` sur la watchlist, et ne relance pas un script dont tu as déjà la sortie. Pour un titre hors Top : `grep '^|TICKER|' data/last_scan.md`.
 16. **Le score de scan n'est pas un signal.** Il trie les titres à regarder. Ses pondérations, comme celles du Score Fonda, sont conventionnelles et n'ont pas été backtestées.
+17. **Contrôle graphique.** Il est réservé aux plans soumis au `risk-manager`, qui génère et lit l'image lui-même. N'ouvre pas l'image une seconde fois et n'en génère pas pour le reste du Top. Tout ticket porte la ligne « Lecture graphique ». Elle peut durcir un verdict, jamais l'adoucir, et ses prix viennent des scripts.
 
 ## Scan automatique
 

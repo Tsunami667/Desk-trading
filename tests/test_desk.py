@@ -13,6 +13,7 @@ import indicators as ind
 import journal
 import market
 import regime
+import plot_chart
 import risk_engine as risk
 import scan
 
@@ -380,3 +381,26 @@ def test_alerte_fragile():
 
 def test_cellules_fonda_vides():
     assert scan.quality_cell({}) is None and scan.fonda_cells({})[:3] == [None, None, "N/A / N/A"]
+
+
+def test_pivots_sur_le_trajet():
+    h = pd.Series(100.0, index=pd.date_range("2026-01-01", periods=60))
+    h.iloc[[20, 40]] = [108, 115]
+    df = pd.DataFrame({"High": h, "Low": h - 5})
+    assert plot_chart.pivots(df, 101, 112, "sommet") == [{"date": "2026-01-21", "prix": 108.0}]
+    assert plot_chart.pivots(df, 101, 107, "sommet") == []
+
+
+def test_etiquettes_ecartees():
+    y = plot_chart.spread([100, 100.5, 120], 2)
+    assert y[1] - y[0] == pytest.approx(2) and y[2] == 120 and sum(y[:2]) == pytest.approx(200.5)
+    y = plot_chart.spread([10, 10, 10, 11.5], 1)
+    assert min(np.diff(sorted(y))) >= 1 - 1e-9
+
+
+def test_graphique_genere_meme_sans_mm200(tmp_path, monkeypatch):
+    monkeypatch.setattr(plot_chart, "CHARTS", tmp_path)
+    c = pd.Series(np.linspace(90, 100, 120), index=pd.bdate_range("2026-01-01", periods=120))
+    df = pd.DataFrame({"Open": c - 0.2, "High": c + 1, "Low": c - 1, "Close": c, "Volume": 1000.0})
+    path = plot_chart.draw("X", df, {"Entrée": 101, "Stop": 98, "Objectif": 110}, "EUR")
+    assert path.stat().st_size < 150_000
