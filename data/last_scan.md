@@ -1,7 +1,7 @@
-<!-- releve=2026-12-27T16:12+00:00 empreinte=381cb833cda9 -->
+<!-- releve=2026-12-27T16:21+00:00 empreinte=381cb833cda9 -->
 # Dernier scan du desk
 
-**Données** : Yahoo Finance, relevé le 2026-12-27T16:12+00:00 · cours US du 2026-12-24T18:00+00:00, Paris du 2026-12-24T17:05+00:00 · EUR/USD 1.0675 (2026-12-25T22:29+00:00)  
+**Données** : Yahoo Finance, relevé le 2026-12-27T16:21+00:00 · cours US du 2026-12-24T18:00+00:00, Paris du 2026-12-24T17:05+00:00 · EUR/USD 1.0675 (2026-12-25T22:29+00:00)  
 Barres du 2026-12-24. Scan automatique, sans avis : le score trie les titres à regarder, il ne recommande rien.
 
 ## Positions & Alertes SL/TP (simulées)
