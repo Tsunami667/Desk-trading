@@ -826,3 +826,46 @@ def test_rr_minimum_net_de_frais(jr, monkeypatch):
     with pytest.raises(ValueError, match="net de frais"):
         journal.add(order(target=121, devise="USD"))
     assert journal.read() == []
+
+
+@pytest.mark.parametrize("seances", [1, 15, 30, 49])
+def test_titre_trop_recent_ignore_sans_arreter_le_scan(seances, monkeypatch, tmp_path, caplog):
+    i = pd.bdate_range(end="2026-12-24", periods=400, tz="Europe/Paris")
+    c = 100 * 1.003 ** np.arange(400)  # hausse régulière : le cours finit loin de sa MM20
+    bars = pd.DataFrame({"Open": c, "High": c * 1.001, "Low": c * 0.999, "Close": c, "Volume": 1e6}, index=i)
+    batch = {"A.PA": bars, "NEUF.PA": bars.tail(seances), "B.PA": bars, "^FCHI": bars, "^STOXX50E": bars}
+    monkeypatch.setattr(market, "_BATCH", {t: market._batch_entry(t, df) for t, df in batch.items()})
+    market.load.cache_clear()
+    monkeypatch.setattr(market, "watchlist", lambda: {"tickers": ["A.PA", "NEUF.PA", "MUET.PA", "B.PA"], "indices": [], "groupes": {}, "filtre": {}})
+    monkeypatch.setattr(market, "preload", lambda *a, **k: [])
+    monkeypatch.setattr(market, "quote_time", lambda t: None)
+    monkeypatch.setattr(check_exits, "run", lambda: {"mouvements": [], "alertes": [], "ids_soldes": [], "ids_split": [], "trailing": []})
+    monkeypatch.setattr(regime, "compute", lambda: {
+        "regime": "NEUTRE", "SPY": None, "QQQ": None, "VIX": {"niveau": 15},
+        "contexte": dict.fromkeys(("IWM", "^FCHI", "^STOXX50E", "^TNX", "EURUSD=X"))})
+    monkeypatch.setattr(fundamentals, "fetch", lambda t: (_ for _ in ()).throw(ValueError("hors ligne")))
+    monkeypatch.setattr(journal, "read", lambda: [])
+    monkeypatch.setattr(stats, "live", lambda *a: None)
+    monkeypatch.setattr(scan, "OUT", tmp_path / "last_scan.md")
+    # MUET.PA n'a aucune donnée : 3 titres reçus sur 4. NEUF.PA compte comme reçu, sinon le scan serait jugé incomplet.
+    monkeypatch.setattr(market, "FETCH_ERRORS", [])
+    if seances == 30:
+        with pytest.raises(ValueError, match="incomplet"):
+            scan.run()  # 3/4 = 75 % : le seuil de 80 % protège toujours contre une panne de Yahoo
+    monkeypatch.setattr(market, "watchlist", lambda: {"tickers": ["A.PA", "NEUF.PA", "B.PA"], "indices": [], "groupes": {}, "filtre": {}})
+    caplog.clear()
+    try:
+        text = scan.run()
+    finally:
+        market.load.cache_clear()
+    assert [r.getMessage() for r in caplog.records] == [f"NEUF.PA ignoré : {seances} séance(s) disponible(s), minimum 50"]
+    assert f"NEUF.PA ({seances} séances, minimum 50)" in text and "|NEUF.PA|" not in text
+    assert all(f"|{t}|" in text.split(scan.FULL)[1] for t in ("A.PA", "B.PA"))
+
+
+@pytest.mark.parametrize("absents", [("mm50",), ("mm20", "mm50"), ("atr14",)])
+def test_setup_avec_un_indicateur_incalculable(absents):
+    m = row("N", **dict.fromkeys(absents))
+    assert scan.setup(m) in ("cassure", "base serrée", "sur moyenne", "tendance")
+    far = m | {"cloture": 100.0, "plus_haut_20j": 200.0, "plus_haut_52s": 200.0, "compression": {"atr_comprime": False, "bollinger_squeeze": False}}
+    assert scan.setup(far | {k: 1.0 for k in ("mm20",) if k not in absents}) == "tendance"

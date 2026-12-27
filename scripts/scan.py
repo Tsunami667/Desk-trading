@@ -13,6 +13,7 @@ Le score sert à trier ce qu'on regarde en premier. Ce n'est pas un signal d'ach
 """
 import argparse
 import hashlib
+import logging
 import re
 import sys
 import time
@@ -31,7 +32,9 @@ import regime
 import risk_engine
 import stats
 
+log = logging.getLogger("scan")
 OUT = market.DATA / "last_scan.md"
+SEANCES_MIN = 50  # en dessous, la MM50 n'existe pas
 FULL = "## Tableau complet"
 
 
@@ -42,7 +45,8 @@ def setup(m: dict) -> str:
         return "cassure"
     if (c["atr_comprime"] or c["bollinger_squeeze"]) and price >= 0.90 * m["plus_haut_52s"]:
         return "base serrée"
-    if any(abs(price - m[k]) <= m["atr14"] for k in ("mm20", "mm50")):
+    # Un indicateur incalculable (NaN) vaut None ici.
+    if m["atr14"] is not None and any(m[k] is not None and abs(price - m[k]) <= m["atr14"] for k in ("mm20", "mm50")):
         return "sur moyenne"
     return "tendance"
 
@@ -275,14 +279,21 @@ def run(alert_dir=None) -> str:
     if not tickers:
         raise ValueError("aucun ticker dans data/watchlist.json")
     market.preload(tickers + w["indices"])
-    rows, errors = [], []
+    rows, errors, short = [], [], 0
     for t in tickers:
         # Hors lot, on n'insiste pas ticker par ticker : c'est ce qui déclenche les blocages Yahoo.
+        n = len(market._BATCH[t]["df"]) if t in market._BATCH else 0
+        if n < SEANCES_MIN:
+            log.warning("%s ignoré : %d séance(s) disponible(s), minimum %d", t, n, SEANCES_MIN)
+            errors.append(f"{t} ({n} séances, minimum {SEANCES_MIN})" if n else t)
+            short += n > 0
+            continue
         try:
-            rows.append(ind.metrics(t)) if t in market._BATCH else errors.append(t)
+            rows.append(ind.metrics(t))
         except Exception as e:
             errors.append(f"{t} ({type(e).__name__})")
-    if len(rows) < 0.8 * len(tickers):
+    # Un titre trop récent a bien été reçu : il ne rend pas la collecte incomplète.
+    if not rows or len(rows) + short < 0.8 * len(tickers):
         raise ValueError(f"scan incomplet : {len(rows)}/{len(tickers)} titres reçus, last_scan.md inchangé. "
                          f"Dernière erreur : {(market.FETCH_ERRORS or ['aucune'])[-1]}")
     ranks = ind.cross_section({m["ticker"]: market.load(m["ticker"])["df"]["Close"] for m in rows})
