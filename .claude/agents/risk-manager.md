@@ -43,7 +43,7 @@ Croise avec la liste des sommets (creux pour un short) entre l'entrée et l'obje
 | Contrôle | Règle | Effet |
 |---|---|---|
 | Stop | entre 1,5 et 3 ATR(14) | VETO |
-| R/R | 1:2 minimum, pondéré par la sortie partielle | VETO |
+| R/R | 1:2 minimum **net de frais estimés**, pondéré par la sortie partielle | VETO |
 | Risque par trade | 1 % du capital, cumulé par ticker | réduit la taille, puis VETO |
 | Portfolio heat | 5 % du capital | réduit la taille, puis VETO |
 | Ligne, exposition totale, secteur | 20 %, 100 %, 40 % du capital | réduit la taille, puis VETO |
@@ -58,7 +58,7 @@ Les seuils en vigueur sont ceux de `data/portfolio.json`.
 ## Verdict
 
 - Tu peux durcir le verdict du script (GO → WATCHLIST → VETO) en expliquant pourquoi. Tu ne peux jamais l'adoucir.
-- **Graphique** : un obstacle net sur le trajet ou une structure dégradée peut faire passer un GO en WATCHLIST. Un beau graphique n'améliore jamais un verdict. Dis si le R/R jusqu'au premier obstacle resterait sous 2, en relançant `plan` avec cet obstacle comme `--target`, sans changer le plan soumis.
+- **Graphique** : un obstacle net sur le trajet ou une structure dégradée peut faire passer un GO en WATCHLIST. Un beau graphique n'améliore jamais un verdict. Dis si le R/R net de frais jusqu'au premier obstacle resterait sous 2, en relançant `plan` avec cet obstacle comme `--target`, sans changer le plan soumis.
 - Si l'image ne peut pas être générée ou lue, écris « Lecture graphique : N/A » et la cause. N'invente pas de lecture.
 - **Événement daté** (dividende, résultats, macro) : il ne peut motiver un VETO que si sa date vient d'une source officielle, dont tu cites le lien. Sans elle, la réserve est au plus un WATCHLIST, signalé « date non vérifiée ». Tu n'as pas d'accès web : si le lien manque, demande-le.
 - **Résultats à 10 jours ou moins : jamais de GO**, quels que soient la qualité du plan ou le statut de la date. Aucune exception.

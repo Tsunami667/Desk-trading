@@ -658,8 +658,8 @@ def test_frais_au_prorata_des_sorties_partielles():
 
 def test_frais_d_entree_enregistres(jr, monkeypatch):
     monkeypatch.setattr(risk, "load_config", lambda: FEES)
-    assert journal.add(order(ticker="SAN.PA"))["frais_entree"] == 5
-    assert journal.add(order(ticker="Z", sens="short", stop=110, target=80, secteur="S"))["frais_entree"] == 1
+    assert journal.add(order(ticker="SAN.PA", target=130))["frais_entree"] == 5
+    assert journal.add(order(ticker="Z", sens="short", stop=110, target=70, secteur="S"))["frais_entree"] == 1
     r = journal.close(Namespace(id=1, exit=100, raison="discretion", quantite=None, fx=None, lecons=None, date="2026-01-12"))
     assert (r["pnl"], r["pnl_net"], r["r_multiple"]) == (0, -6, 0)
     assert journal.read()[0]["pnl_net"] == -6
@@ -813,3 +813,16 @@ def test_collecte_survit_aux_pannes_et_au_budget(yahoo):
     assert market.preload(["^VIX"]) == ["^VIX"] and len(yahoo.calls) == 3 and 30 in yahoo.sleeps
     yahoo.calls.clear()
     assert market.preload(["^VIX"], budget_s=20) == ["^VIX"] and len(yahoo.calls) == 1  # n'attend pas au-delà du budget
+
+
+def test_rr_minimum_net_de_frais(jr, monkeypatch):
+    r = ev(config=FEES)  # 2,00 brut, juste en dessous une fois les frais déduits
+    assert r["verdict"] == "VETO" and r["ratio_rr"] == 2 and ["net de frais" in v for v in r["vetos"]] == [True]
+    assert ev(config=FEES, objectif=125)["verdict"] == "GO"
+    assert ev(config=FEES, objectif=121)["verdict"] == "GO" and ev(config=FEES, objectif=121, devise="USD")["verdict"] == "VETO"
+    assert [("net" in v) for v in ev(config=FEES, objectif=115)["vetos"]] == [False]  # un seul motif de R/R
+    assert ev(config=fees(actif=False))["verdict"] == "GO"
+    monkeypatch.setattr(risk, "load_config", lambda: FEES)
+    with pytest.raises(ValueError, match="net de frais"):
+        journal.add(order(target=121, devise="USD"))
+    assert journal.read() == []

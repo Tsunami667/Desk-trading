@@ -117,6 +117,7 @@ Un scan incomplet (moins de 80 % des titres) échoue sans écraser le précéden
 - Le régime reste fondé sur SPY, QQQ et VIX, y compris pour les titres européens : lis aussi la ligne CAC 40 / Euro Stoxx 50.
 - Score Fonda : un champ absent est ignoré, pas compté zéro. Pour les banques et assurances, dette et free cash flow sont exclus.
 - RS 1M/3M/6M = (1 + perf du ticker) / (1 + perf du benchmark) ; au-dessus de 1, le titre surperforme.
+- Le R/R minimum (`ratio_rr_min`) s'applique au R/R **net de frais estimés** : en dessous, VETO, dans `plan` comme dans `journal.py add`.
 - Avec un TP1, le R/R est la moyenne pondérée des deux objectifs.
 - Le plafond de 1 % par trade est calculé à change constant. Le risque de change s'y ajoute et s'affiche à part.
 - Heat = perte si tous les stops actuels sont touchés, au taux de change d'entrée. Frais, slippage et gaps non inclus.

@@ -24,6 +24,8 @@ from urllib.parse import urlparse
 
 import numpy as np
 
+import costs
+
 CONFIG = Path(__file__).resolve().parent.parent / "data" / "portfolio.json"
 EPS = 1e-9
 # Sites qui recopient ou estiment des dates : jamais une source officielle.
@@ -53,10 +55,11 @@ def exposure(positions: list[dict]) -> dict:
 
 
 def evaluate(*, ticker, sens, entree, stop, objectif, atr, fx, config, positions, quantite=None,
-             tp1=None, tp1_pct=50, secteur=None, correlations=None) -> dict:
+             tp1=None, tp1_pct=50, secteur=None, correlations=None, devise=None) -> dict:
     """Fonction pure : règles de risque et taille. `quantite` None => taille maximale autorisée.
 
     `correlations` : {ticker en position: corrélation des rendements avec le candidat}.
+    `devise` : devise de cotation (défaut : celle du compte), pour les frais. Le R/R minimum s'entend net de frais.
     """
     c = config
     vetos, reserves = [], []
@@ -159,6 +162,12 @@ def evaluate(*, ticker, sens, entree, stop, objectif, atr, fx, config, positions
             "secteur_risque_apres_pct": share(sect["risque"] + risk) if secteur else None,
             "positions_ouvertes": sorted(cur["par_ticker"]),
         }
+    fees = out["frais_estimes"] = costs.plan_costs(out, devise or c["devise"], c)
+    # Le R/R brut insuffisant est déjà un veto plus haut : inutile de le dire deux fois.
+    if fees and fees["aller_retour_a_l_objectif"] > 0 and rr >= c["ratio_rr_min"] - EPS:
+        rr_net = (out["gain_vise"] - fees["aller_retour_a_l_objectif"]) / fees["perte_au_stop_nette"]
+        if rr_net < c["ratio_rr_min"] - EPS:
+            vetos.append(f"R/R net de frais {rr_net:.2f} inférieur au minimum {c['ratio_rr_min']} (brut : {rr:.2f})")
     return {"verdict": verdict(vetos, reserves), "vetos": vetos, "reserves": reserves, **out}
 
 
@@ -418,7 +427,6 @@ def main() -> int:
 
 
 def cmd_plan(a) -> int:
-    import costs
     import fundamentals
     import indicators as ind
     import journal
@@ -446,7 +454,7 @@ def cmd_plan(a) -> int:
     known = {t: float(row[t]) for t in others if row[t] == row[t]}
     r = evaluate(ticker=a.ticker, sens=a.sens, entree=a.entry, stop=stop, objectif=a.target, atr=atr,
                  fx=quote["fx"], config=c, positions=positions, quantite=a.quantite,
-                 tp1=a.tp1, tp1_pct=a.tp1_pct, secteur=f["secteur"], correlations=known)
+                 tp1=a.tp1, tp1_pct=a.tp1_pct, secteur=f["secteur"], correlations=known, devise=m["devise"])
     r["reserves"] += [f"corrélation avec {t} incalculable (historique commun trop court)"
                       for t in others if t not in known]
     reg = regime.compute()["regime"]
@@ -458,9 +466,6 @@ def cmd_plan(a) -> int:
     r["resultats"] = {"date": official[0].isoformat() if official else f["prochains_resultats"],
                       "statut": "officielle" if official else f["resultats_statut"],
                       "source": official[1] if official else "Yahoo Finance"}
-    r["frais_estimes"] = costs.plan_costs(r, m["devise"], c)
-    if r["frais_estimes"] and r["frais_estimes"]["ratio_rr_net"] < c["ratio_rr_min"]:
-        alertes.append(f"R/R net de frais : {r['frais_estimes']['ratio_rr_net']}, sous {c['ratio_rr_min']}")
     fragile = fundamental_alert(f, a.sens)
     if fragile:
         alertes.insert(0, fragile)

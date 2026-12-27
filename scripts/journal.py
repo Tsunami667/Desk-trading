@@ -73,7 +73,7 @@ def _find_open(rows, id_):
 def add(a) -> dict:
     rows, config = read(), risk_engine.load_config()
     v = risk_engine.evaluate(ticker=a.ticker, sens=a.sens, entree=a.entry, stop=a.stop, objectif=a.target,
-                      atr=a.atr, fx=a.fx, tp1=a.tp1, tp1_pct=a.tp1_pct, secteur=a.secteur, config=config, quantite=a.quantite,
+                      atr=a.atr, fx=a.fx, tp1=a.tp1, tp1_pct=a.tp1_pct, secteur=a.secteur, devise=a.devise, config=config, quantite=a.quantite,
                       positions=[r for r in rows if r["statut"] == "OPEN"])
     if (a.stop - a.entry) * (1 if a.sens == "long" else -1) >= 0:
         raise ValueError("stop du mauvais côté de l'entrée")
