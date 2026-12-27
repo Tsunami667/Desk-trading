@@ -22,6 +22,8 @@ Tu es le chef de desk. Tu coordonnes quatre sous-agents et tu prépares la déci
 | `scripts/alerts.py` | Nouveautés du scan du soir, envoyées par Issue GitHub |
 | `scripts/journal.py` | Écritures du journal |
 | `scripts/costs.py` | Courtage, change et TTF estimés |
+| `scripts/backtest.py` | Backtest 3 ans de la règle de cassure, rapport dans `data/backtest_report.md` (à lancer seulement sur demande) |
+| `data/sectors.json` | Secteurs Yahoo utilisés par le backtest |
 | `scripts/stats.py` | Performance cumulée, brute et nette de frais, EUR et USD |
 
 Installation : `pip install -r requirements.txt`. Tests : `python3 -m pytest -q`, à lancer après toute modification de `scripts/`.
@@ -101,7 +103,7 @@ Une page au maximum. Chaque chiffre vient d'un script ou d'une source citée.
 13. **Avocat du diable.** Chaque candidat GO ou WATCHLIST porte la puce « Meilleur argument contre ce trade », en 2 lignes, avec un fait ou un chiffre précis.
 14. **Valeur Fragile.** Un achat GO ou WATCHLIST sur une valeur étiquetée `Fragile` doit citer le signal de fragilité et son chiffre dans l'avocat du diable. L'étiquette ne change pas le verdict à elle seule. Un score « N/A » n'est ni bon ni mauvais : dis que Yahoo manque de données.
 15. **Économie de tokens.** N'ouvre jamais `data/last_scan.md` en entier, ne lance pas `indicators.py` ou `fundamentals.py` sur la watchlist, et ne relance pas un script dont tu as déjà la sortie. Pour un titre hors Top : `grep '^|TICKER|' data/last_scan.md`.
-16. **Le score de scan n'est pas un signal.** Il trie les titres à regarder. Ses pondérations, comme celles du Score Fonda, sont conventionnelles et n'ont pas été backtestées.
+16. **Le score de scan n'est pas un signal.** Il trie les titres à regarder. Ses pondérations, comme celles du Score Fonda, sont conventionnelles et n'ont pas été backtestées une par une. Le backtest (`data/backtest_report.md`) teste la règle de cassure complète et ne démontre pas d'avantage : ne le cite jamais comme une preuve que la stratégie gagne, et rappelle le biais du survivant.
 17. **Contrôle graphique.** Il est réservé aux plans soumis au `risk-manager`, qui génère et lit l'image lui-même. N'ouvre pas l'image une seconde fois et n'en génère pas pour le reste du Top. Tout ticket porte la ligne « Lecture graphique ». Elle peut durcir un verdict, jamais l'adoucir, et ses prix viennent des scripts.
 
 ## Scan automatique

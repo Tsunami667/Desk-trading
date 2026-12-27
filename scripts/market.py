@@ -55,7 +55,8 @@ def watchlist() -> dict:
             "tickers": list(dict.fromkeys(t for g in groups.values() for t in g))}
 
 
-def preload(tickers: list[str], chunk: int = 50, tries: int = 3, budget_s: float = 240) -> list[str]:
+def preload(tickers: list[str], chunk: int = 50, tries: int = 3, budget_s: float = 240,
+            period: str = "2y") -> list[str]:
     """Télécharge en lots les tickers et leurs benchmarks ; `load` les sert ensuite sans réseau.
 
     Seuls les manquants sont redemandés, avec une attente croissante, plus longue si Yahoo limite le débit.
@@ -78,7 +79,7 @@ def preload(tickers: list[str], chunk: int = 50, tries: int = 3, budget_s: float
                 time.sleep(1)
             part = todo[i:i + chunk]
             try:
-                d = yf.download(part, period="2y", auto_adjust=False, group_by="ticker", threads=4, progress=False, timeout=15)
+                d = yf.download(part, period=period, auto_adjust=False, group_by="ticker", threads=4, progress=False, timeout=15)
             except Exception as e:  # réseau ou blocage : le lot sera redemandé
                 FETCH_ERRORS.append(f"{type(e).__name__}: {e}"[:200])
                 limited |= "RateLimit" in type(e).__name__
