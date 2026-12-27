@@ -1,0 +1,4 @@
+{
+  "indices": ["^FCHI"],
+  "tickers": ["AAPL", "NVDA", "MSFT", "MC.PA", "TTE.PA"]
+}

@@ -1,0 +1,6 @@
+__pycache__/
+.pytest_cache/
+.venv/
+# Cache de cours, régénéré par scripts/indicators.py
+data/prices/*
+!data/prices/.gitkeep

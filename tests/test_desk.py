@@ -1,0 +1,259 @@
+import sys
+from argparse import Namespace
+from datetime import date, timedelta
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import fundamentals
+import indicators as ind
+import journal
+import regime
+import risk_engine as risk
+
+CFG = {"capital": 10000, "devise": "EUR", "risque_max_par_trade_pct": 1.0, "ratio_rr_min": 2.0,
+       "stop_atr_defaut": 2.0, "stop_atr_min": 1.5, "stop_atr_max": 3.0, "position_max_pct": 20.0,
+       "exposition_max_pct": 100.0, "heat_max_pct": 5.0, "secteur_alerte_pct": 25.0,
+       "secteur_max_pct": 40.0, "correlation_alerte": 0.7, "correlation_veto": 0.85,
+       "resultats_alerte_jours": 10, "trades_min_stats": 100}
+
+
+def ev(positions=(), config=CFG, **kw):
+    base = dict(ticker="X", sens="long", entree=100, stop=90, objectif=120, atr=5, fx=1.0, secteur="Tech")
+    return risk.evaluate(**(base | kw), config=config, positions=list(positions))
+
+
+def pos(ticker, qty, entree=100, stop=90, sens="long", secteur="Autre"):
+    return {"ticker": ticker, "quantite_restante": qty, "secteur": secteur, "entree": entree, "stop_actuel": stop, "sens": sens, "fx": 1.0}
+
+
+def test_rsi_reference_wilder():
+    # Exemple de référence StockCharts : premier RSI14 = 70.46, puis 66.25
+    c = pd.Series([44.3389, 44.0902, 44.1497, 43.6124, 44.3278, 44.8264, 45.0955, 45.4245, 45.8433,
+                   46.0826, 45.8931, 46.0328, 45.6140, 46.2820, 46.2820, 46.0028])
+    r = ind.rsi(c)
+    assert r.iloc[:14].isna().all()
+    assert r.iloc[14] == pytest.approx(70.5, abs=0.1)
+    assert r.iloc[15] == pytest.approx(66.3, abs=0.1)
+
+
+def test_rsi_extremes():
+    assert ind.rsi(pd.Series(np.arange(1.0, 40))).iloc[-1] == 100
+    assert ind.rsi(pd.Series([5.0] * 40)).iloc[-1] == 50
+
+
+def test_atr_prend_en_compte_les_gaps():
+    df = pd.DataFrame({"High": [11.0] * 15 + [21.0], "Low": [9.0] * 15 + [19.0], "Close": [10.0] * 15 + [20.0]})
+    a = ind.atr(df)
+    assert a.iloc[14] == pytest.approx(2)
+    assert a.iloc[15] == pytest.approx((2 * 13 + 11) / 14)
+
+
+def test_volume_relatif():
+    assert ind.relative_volume(pd.Series([100.0] * 20 + [300.0])).iloc[-1] == pytest.approx(300 / 110)
+
+
+def test_sizing_un_pourcent():
+    r = ev()
+    assert (r["verdict"], r["quantite"], r["risque_montant"], r["ratio_rr"]) == ("GO", 10, 100, 2)
+
+
+def test_sizing_converti_en_devise_du_compte():
+    assert ev(fx=0.5)["quantite"] == 20
+
+
+def test_short():
+    r = ev(sens="short", stop=110, objectif=80)
+    assert r["verdict"] == "GO" and r["quantite"] == 10
+
+
+def test_tp1_pondere_le_rr():
+    r = ev(tp1=110)  # moitié à 1R, moitié à 2R => 1,5R
+    assert r["ratio_rr"] == 1.5 and r["verdict"] == "VETO"
+    r = ev(tp1=115, objectif=130)
+    assert r["ratio_rr"] == 2.25 and r["verdict"] == "GO" and r["quantite_tp1"] == 5
+
+
+def test_correlation_tient_compte_du_sens():
+    assert ev([pos("Y", 1)], correlations={"Y": 0.9})["verdict"] == "VETO"
+    assert ev([pos("Y", 1)], correlations={"Y": 0.75})["verdict"] == "WATCHLIST"
+    assert ev([pos("Y", 1, sens="short", stop=110)], correlations={"Y": 0.9})["verdict"] == "GO"
+
+
+def test_concentration_sectorielle():
+    r = ev([pos("Y", 35, stop=100, secteur="Tech")])
+    assert r["facteur_limitant"] == "concentration sectorielle" and r["quantite"] == 5
+    assert r["verdict"] == "WATCHLIST"
+    assert ev(secteur=None)["verdict"] == "WATCHLIST"
+
+
+@pytest.mark.parametrize("kw,motif", [
+    ({"objectif": 119}, "R/R"), ({"stop": 97}, "serré"), ({"stop": 80, "objectif": 150}, "large"),
+    ({"stop": 105}, "mauvais côté"), ({"objectif": 95}, "mauvais côté"), ({"quantite": 11}, "supérieure"),
+    ({"config": CFG | {"capital": None}}, "capital"),
+])
+def test_vetos(kw, motif):
+    r = ev(**kw)
+    assert r["verdict"] == "VETO" and any(motif in v for v in r["vetos"])
+
+
+def test_limites_portefeuille():
+    assert ev(atr=1, stop=98, objectif=110)["facteur_limitant"] == "taille de la ligne"
+    # Renforcer un ticker déjà risqué à 1 % est interdit
+    assert ev([pos("X", 10)])["verdict"] == "VETO"
+    # ... sauf si son stop est remonté au prix d'entrée
+    assert ev([pos("X", 10, stop=100)])["quantite"] == 10
+    assert ev([pos(f"T{i}", 10) for i in range(5)])["facteur_limitant"] == "portfolio heat"
+
+
+@pytest.fixture
+def jr(tmp_path, monkeypatch):
+    monkeypatch.setattr(journal, "JOURNAL", tmp_path / "journal.csv")
+    monkeypatch.setattr(risk, "load_config", lambda: CFG)
+
+
+def order(**kw):
+    return Namespace(**(dict(ticker="X", sens="long", entry=100, stop=90, target=120, quantite=10, atr=5, fx=1.0,
+                             devise="EUR", secteur="Tech", tp1=None, tp1_pct=50, setup="pullback", these="a, \"b\"", derogation=None,
+                             date="2026-01-05") | kw))
+
+
+def test_cycle_complet(jr):
+    journal.add(order())
+    with pytest.raises(ValueError, match="élargit"):
+        journal.move_stop(Namespace(id=1, stop=85))
+    journal.move_stop(Namespace(id=1, stop=100))
+    r = journal.close(Namespace(id=1, exit=115, raison="discretion", quantite=None, fx=None, lecons=None, date="2026-01-12"))
+    assert r["pnl"] == 150 and r["r_multiple"] == 1.5  # R mesuré sur le stop initial
+    assert journal.open_positions() == []
+    assert risk.performance(journal.read(), CFG)["expectancy_r"] == 1.5
+    with pytest.raises(ValueError, match="déjà clos"):
+        journal.move_stop(Namespace(id=1, stop=101))
+
+
+def test_add_refuse_un_veto_sauf_derogation(jr):
+    with pytest.raises(ValueError, match="VETO"):
+        journal.add(order(quantite=50))
+    assert journal.read() == []
+    assert "conviction" in journal.add(order(quantite=50, derogation="conviction"))["derogation"]
+
+
+def test_sortie_partielle(jr):
+    journal.add(order(target=130, tp1=115))
+    out = dict(id=1, raison="objectif", fx=None, lecons=None, date="2026-01-12")
+    r = journal.close(Namespace(exit=115, quantite=5, **out))
+    assert r["statut"] == "OUVERT" and r["pnl"] == 75
+    assert risk.exposure(journal.open_positions())["risque"] == 50
+    with pytest.raises(ValueError, match="invalide"):
+        journal.close(Namespace(exit=130, quantite=6, **out))
+    r = journal.close(Namespace(exit=130, quantite=None, **out))
+    assert (r["statut"], r["pnl"], r["r_multiple"], r["sortie"]) == ("CLOS", 225, 2.25, 122.5)
+
+
+def closed(rs, start=date(2026, 1, 1)):
+    return [{"id": i, "date_entree": (start + timedelta(7 * i)).isoformat(), "r_multiple": r, "pnl": r * 100,
+             "date_sortie": (start + timedelta(7 * i + 5)).isoformat(), "setup": "s", "derogation": ""}
+            for i, r in enumerate(rs)]
+
+
+def test_performance():
+    p = risk.performance(closed([-1, -1, 2, 2, -1, -1, -1, 2] * 5), CFG)
+    assert (p["winrate_pct"], p["expectancy_r"], p["profit_factor"]) == (37.5, 0.12, 1.2)
+    assert p["max_drawdown_r"] == 3 + 2 - 2 and p["max_drawdown_pct_capital_reference"] == 3
+    assert p["kelly"]["f_etoile_pct"] == 6.25 and p["kelly"]["kelly_050_pct"] == 3.12
+    assert "inférieur à 100" in p["avertissement"] and not p["kelly"]["fiable"]
+    r = np.array([-1, -1, 2, 2, -1, -1, -1, 2] * 5)
+    assert p["sharpe_estime"] == pytest.approx(r.mean() / r.std(ddof=1) * (40 * 365.25 / 278) ** 0.5, abs=0.01)
+
+
+def test_performance_cas_limites():
+    assert risk.performance([], CFG)["trades_clos"] == 0
+    assert risk.performance(closed([-1.0, -1.0]), CFG)["max_drawdown_r"] == 2
+    assert risk.performance(closed([1.0]), CFG)["kelly"] is None
+    assert risk.performance(closed([1.0, -1.0] * 50), CFG)["avertissement"] is None
+
+
+def test_portfolio_heat_et_matrice():
+    rng = np.random.default_rng(0)
+    base = rng.normal(0, 0.01, 200)
+    px = lambda x: pd.Series(100 * np.cumprod(1 + x))
+    m = ind.correlation_matrix({"A": px(base), "B": px(base + rng.normal(0, 0.001, 200)),
+                                "C": px(rng.normal(0, 0.01, 200)), "D": px(base)[:30]})
+    p = risk.portfolio([pos("A", 10), pos("B", 20)], CFG, m)
+    assert p["heat_pct"] == 3 and not p["heat_depasse"]
+    assert [x["paire"] for x in p["paires_correlees"]] == [["A", "B"]]
+    assert p["correlations_90j"]["A"]["D"] is None
+
+
+def test_mansfield():
+    b = pd.Series(np.full(252, 100.0))
+    assert ind.mansfield(b * 2, b) == 0
+    t = b.copy(); t.iloc[-1] = 110
+    assert ind.mansfield(t, b) == pytest.approx((110 / (100 + 10 / 252) - 1) * 100)
+    assert ind.mansfield(b[:200], b[:200]) is None
+
+
+def test_classement_momentum():
+    g = lambda s: pd.Series(100 * (1 + s) ** np.arange(300))
+    r = ind.cross_section({"A": g(0.001), "B": g(0.003), "C": g(-0.001), "COURT": g(0.01)[:100]})
+    assert [r[k]["rang"] for k in "ABC"] == [2, 1, 3] and "COURT" not in r
+
+
+def test_macd_et_bollinger():
+    assert ind.macd_histogram(pd.Series([5.0] * 60)).iloc[-1] == 0
+    assert ind.macd_histogram(pd.Series([5.0] * 60 + [6.0])).iloc[-1] > 0
+    assert ind.bollinger_width(pd.Series([99.0, 101.0] * 10)).iloc[-1] == pytest.approx(4)
+
+
+def test_fondamentaux_champs_manquants():
+    f = fundamentals.extract({"revenueGrowth": 0.123, "debtToEquity": 150.0, "returnOnEquity": "Infinity"})
+    assert f["croissance_ca_yoy_pct"] == 12.3 and f["dette_sur_fonds_propres"] == 1.5
+    assert f["roe_pct"] is None and "roe_pct" in f["champs_manquants"]
+
+
+def test_force_relative_marche_baissier():
+    a, b = pd.Series([100.0, 90.0]), pd.Series([100.0, 95.0])
+    assert ind.relative_strength(a, b, 1) == pytest.approx(0.9 / 0.95)
+
+
+def trend(step):
+    c = pd.Series(100 * np.cumprod(np.full(300, 1 + step)))
+    return pd.DataFrame({"High": c * 1.01, "Low": c * 0.99, "Close": c, "Volume": 1000.0})
+
+
+def test_template_tendance():
+    up = ind.trend_template(trend(0.003), 5)
+    assert up["conforme"] and up["score"] == "8/8"
+    assert ind.trend_template(trend(0.003), -1)["score"] == "7/8"
+    assert not ind.trend_template(trend(-0.003), 5)["conforme"]
+    assert not ind.trend_template(trend(0.003).tail(200), None)["conforme"]
+
+
+def test_compression():
+    rng = np.random.default_rng(1)
+    c = pd.Series(100 + np.r_[rng.normal(0, 3, 270), rng.normal(0, 0.2, 30)])
+    df = pd.DataFrame({"High": c + 1, "Low": c - 1, "Close": c})
+    df.loc[df.index[-8:], ["High", "Low"]] = np.c_[c[-8:] + 0.1, c[-8:] - 0.1]
+    r = ind.compression(df)
+    assert r["atr_comprime"] and r["bollinger_squeeze"]
+    assert not ind.compression(trend(0.0))["atr_comprime"]
+
+
+def test_regime():
+    ok, sous50, sous200 = ({"sup_mm50": a, "sup_mm200": b} for a, b in ((True, True), (False, True), (False, False)))
+    assert regime.classify(ok, ok, 15) == "FAVORABLE"
+    assert regime.classify(ok, sous50, 15) == regime.classify(ok, ok, 25) == "NEUTRE"
+    assert regime.classify(sous200, ok, 15) == regime.classify(ok, ok, 30) == "DEFAVORABLE"
+
+
+def test_conditions_de_marche():
+    m = {"template_tendance": {"conforme": True, "criteres": {}},
+         "age_jours": 1, "date_barre": "2026-01-02", "dernier_prix": 100, "atr14": 5, "prochains_resultats": "2026-03-01"}
+    chk = lambda sens, reg, **k: risk.market_checks(sens, reg, m | k, 100, CFG, date(2026, 1, 3))[0]
+    assert chk("long", "FAVORABLE") == []
+    assert "DEFAVORABLE" in chk("long", "DEFAVORABLE")[0]
+    assert "résultats" in chk("long", "FAVORABLE", prochains_resultats="2026-01-10")[0]
+    assert len(chk("short", "FAVORABLE")) == 1

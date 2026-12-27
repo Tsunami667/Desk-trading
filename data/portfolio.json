@@ -1,0 +1,18 @@
+{
+  "capital": null,
+  "devise": "EUR",
+  "risque_max_par_trade_pct": 1.0,
+  "heat_max_pct": 5.0,
+  "ratio_rr_min": 2.0,
+  "stop_atr_defaut": 2.0,
+  "stop_atr_min": 1.5,
+  "stop_atr_max": 3.0,
+  "position_max_pct": 20.0,
+  "exposition_max_pct": 100.0,
+  "secteur_alerte_pct": 25.0,
+  "secteur_max_pct": 40.0,
+  "correlation_alerte": 0.70,
+  "correlation_veto": 0.85,
+  "resultats_alerte_jours": 10,
+  "trades_min_stats": 100
+}
