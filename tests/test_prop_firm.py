@@ -124,3 +124,10 @@ def test_serie_et_intervalle_par_journee():
     assert pf.streak(t) == 3
     low, high = pf.day_ci(t)
     assert low < np.mean([x["r_net"] for x in t]) < high and pf.day_ci(t[:10]) is None
+
+
+def test_challenge_aux_bornes_de_l_intervalle():
+    g = np.random.default_rng(2).normal(0, 0.6, 400)
+    d = pd.DataFrame({"pnl": g, "creux": np.minimum(g, 0), "trades": 1})
+    low, mid, high = (pf.monte_carlo(d, 10.0, shift=x)["reussite"] for x in (-0.05, 0, 0.05))
+    assert low < mid < high

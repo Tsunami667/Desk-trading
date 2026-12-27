@@ -192,20 +192,23 @@ def day_of(ts) -> date:
 def account(trades: list[dict], breaker: bool = True) -> tuple[list[dict], dict]:
     """Trades réellement pris. Une position par actif ; puis coupe-circuit, avec les seules sorties déjà connues."""
     order = {t: i for i, t in enumerate(ACTIFS)}
-    taken, skipped = [], {"position déjà ouverte": 0, "coupe-circuit": 0}
+    # Seuls comptent les trades encore ouverts ou clos depuis moins de deux jours.
+    recent, taken, skipped = [], [], {"position déjà ouverte": 0, "coupe-circuit": 0}
     for t in sorted(trades, key=lambda x: (x["entree_le"], order[x["ticker"]])):
         now, today = t["entree_le"], day_of(t["entree_le"])
-        opened = [p for p in taken if p["sortie_le"] > now]
+        recent = [p for p in recent if p["sortie_le"] > now - pd.Timedelta(days=2)]
+        opened = [p for p in recent if p["sortie_le"] > now]
         if any(p["ticker"] == t["ticker"] for p in opened):
             skipped["position déjà ouverte"] += 1
             continue
-        done = [p["r_net"] for p in taken if p["sortie_le"] <= now and day_of(p["sortie_le"]) == today]
+        done = [p["r_net"] for p in recent if p["sortie_le"] <= now and day_of(p["sortie_le"]) == today]
         room = DAY_STOP / RISK + min(0.0, sum(done)) - len(opened)
         # Tolérance de 0,2 R par perte : les frais ne doivent pas ramener la limite à 2 pertes.
         if breaker and (sum(x < 0 for x in done) >= MAX_LOSSES or room < 1 - 0.2 * len(done) - 1e-9):
             skipped["coupe-circuit"] += 1
             continue
         taken.append(t)
+        recent.append(t)
     return taken, skipped
 
 
@@ -260,12 +263,15 @@ def streak(taken: list[dict]) -> int:
 def stats(taken: list[dict]) -> dict:
     if not taken:
         return {"n": 0}
-    out = {"n": len(taken), "serie": streak(taken), "cout": float(np.mean([t["cout_r"] for t in taken])), "levier": max(t["levier"] for t in taken)}
+    out = {"n": len(taken), "serie": streak(taken), "cout": float(np.mean([t["cout_r"] for t in taken])), "levier": max(t["levier"] for t in taken),
+           "gaps": sum(t["r_brut"] < -1.05 for t in taken), "pire_brut": min(t["r_brut"] for t in taken)}
     for k in ("brut", "net"):
         r = np.array([t[f"r_{k}"] for t in taken])
         loss = -r[r < 0].sum()
         out[k] = {"win": 100 * float((r > 0).mean()), "r": float(r.mean()), "ic": day_ci(taken, f"r_{k}"), "pf": float(r[r > 0].sum() / loss) if loss else None,
                   "total_pct": float(r.sum() * RISK)}
+    # `r` est ici le R net.
+    out["gain_perte"] = float(r[r > 0].mean() / -r[r < 0].mean()) if (r > 0).any() and (r < 0).any() else None
     return out
 
 
@@ -306,11 +312,15 @@ def summary(state, days, trades) -> dict:
             "en_60_jours": pct(ok & (days <= 60))}
 
 
-def monte_carlo(days: pd.DataFrame, target: float, centre: bool = False, sims: int = SIMS) -> dict:
-    """Tirage de blocs de 5 jours consécutifs. `centre` : mêmes risques, gain moyen ramené à zéro (témoin sans avantage)."""
+def monte_carlo(days: pd.DataFrame, target: float, centre: bool = False, sims: int = SIMS, shift: float = 0.0) -> dict:
+    """Tirage de blocs de 5 jours consécutifs. `centre` : mêmes risques, gain moyen ramené à zéro (témoin sans avantage).
+
+    `shift` : décalage du gain quotidien moyen, en % du capital, pour refaire le calcul aux bornes de l'intervalle.
+    """
     pnl, low, k = (days[c].to_numpy(float) for c in ("pnl", "creux", "trades"))
-    if centre:
-        low, pnl = np.minimum(low - pnl.mean(), 0), pnl - pnl.mean()
+    move = -pnl.mean() if centre else shift
+    if move:
+        low, pnl = np.minimum(low + move, 0), pnl + move
     start = np.random.default_rng(0).integers(0, len(pnl), (sims, HORIZON // BLOCK))
     pick = ((start[:, :, None] + np.arange(BLOCK)) % len(pnl)).reshape(sims, -1)
     return summary(*challenge(pnl[pick], low[pick], k[pick], target))
@@ -393,8 +403,13 @@ def render(meta: dict, res: dict, cells: list, variants: list, years: list, chec
             line("Pire journée (latent compris)", lambda r: f"{pc(r['courbe']['pire_jour'])} ({r['courbe']['pire_jour_le']})"),
             line("Pire série de pertes consécutives", lambda r: str(r["stats"]["serie"])),
             line("Date de perte du compte (-10 %)", lambda r: str(r["courbe"]["echec"] or "jamais")),
+            line("Gain moyen / perte moyenne (net)", lambda r: _n(r["stats"]["gain_perte"])),
+            line("Trades perdant plus de 1,05 R en brut (gap)", lambda r: f"{r['stats']['gaps']}, pire {_n(r['stats']['pire_brut'], 1, ' R', True)}"),
             line("Levier maximal d'une position", lambda r: _n(r["stats"]["levier"], 1)),
             line("Sorties : objectif / stop / horaire", lambda r: " / ".join(pc(r["sorties"][x], False) for x in ("objectif", "stop", "horaire"))),
+            "\nLe coupe-circuit bloque les nouvelles entrées ; il ne ferme pas les positions ouvertes et ne protège pas d'un gap. L'approche B garde des positions la nuit : "
+            "elle peut donc perdre bien plus de 1,5 % dans la journée. L'approche A sort surtout à l'heure limite, d'où un rapport gain/perte réel loin des 2 R visés.\n",
+            "Quand plusieurs indices cassent à la même heure, ils sont pris dans l'ordre S&P 500, Nasdaq 100, DAX, Euro Stoxx : le Nasdaq est donc souvent bloqué par le risque déjà ouvert.",
             "\n### Par année\n", "|Approche|Année|Trades|R moyen net|Résultat net|", "|---|---|---|---|---|"]
     out += [f"|{k}|{y}|{n}|{_n(r, 3, '', True)}|{pc(p)}|" for k, y, n, r, p in years]
     out += ["\n## Simulation de challenges\n",
@@ -404,13 +419,13 @@ def render(meta: dict, res: dict, cells: list, variants: list, years: list, chec
     for k, r in res.items():
         for ph, m in r["challenges"].items():
             for name, x in m.items():
-                if name != "temoin":
+                if name in ("Monte Carlo", "Fenêtres glissantes"):
                     out.append(f"|{k}|{ph}|{name}|**{pc(x['reussite'], False)}**|{pc(x['echec_total'], False)}|{pc(x['echec_jour'], False)}|{pc(x['en_cours'], False)}|"
                                f"{_n(x['jours'], 0)}|{_n(x['trades'], 0)}|{pc(x['en_60_jours'], False)}|")
     out += ["\n\\* Séances et trades, tentatives réussies seulement.\n",
             "**Le bon point de comparaison n'est pas 0 %.** Sans limite de temps, un compte sans aucun avantage finit par toucher l'une des deux bornes :\n",
-            "|Approche|Phase|Avec la stratégie|Témoin sans avantage ni frais|", "|---|---|---|---|"]
-    out += [f"|{k}|{ph}|{pc(m['Monte Carlo']['reussite'], False)}|{pc(m['temoin']['reussite'], False)}|" for k, r in res.items() for ph, m in r["challenges"].items()]
+            "|Approche|Phase|Avec la stratégie|Si le vrai R moyen est à une borne de son intervalle|Témoin sans avantage ni frais|", "|" + "---|" * 5]
+    out += [f"|{k}|{ph}|{pc(m['Monte Carlo']['reussite'], False)}|de {pc(m['bornes'][0], False)} à {pc(m['bornes'][1], False)}|{pc(m['temoin']['reussite'], False)}|" for k, r in res.items() for ph, m in r["challenges"].items()]
     out += ["", *[f"- Approche {k}, les deux phases enchaînées (Monte Carlo) : {pc(math.prod(m['Monte Carlo']['reussite'] / 100 for m in r['challenges'].values()) * 100, False)}."
                   for k, r in res.items()],
             "\nLes fenêtres glissantes se recouvrent presque entièrement : elles ne valent pas autant de tentatives indépendantes.\n",
@@ -425,12 +440,14 @@ def render(meta: dict, res: dict, cells: list, variants: list, years: list, chec
     out += [f"|{a['nom']}|{f(a['spread'])}|{f(a['commission'])}|{f(a['glissement'])}|{_n(a['nuit'] * 100, 2)} %|" for a in ACTIFS.values()]
     out += ["\nEn points de cours. **Ce sont des estimations**, à remplacer par les conditions de ta prop firm. L'objectif, ordre limite, est compté sans glissement.\n",
             "## Limites et biais\n",
-            "- **Période courte** : moins de trois ans, un seul régime de marché ou presque. Yahoo ne garde qu'environ 730 séances en H1 : ce test ne pourra pas être refait à l'identique plus tard. "
+            "- **Période courte** : moins de trois ans. Yahoo ne garde qu'environ 730 séances en H1 : ce test ne pourra pas être refait à l'identique plus tard. "
             "La liste des trades est dans `data/prop_firm_trades.csv`.",
             "- **Barres d'une heure** : l'ordre réel des prix dans la barre est inconnu. Le stop est supposé touché en premier, ce qui est un peu pessimiste.",
             "- **Indices au comptant** : la première cotation d'un indice est en partie périmée, et les CFD cotent aussi hors séance. Un stop tenu la nuit sur CFD peut être touché alors que l'indice au comptant est fermé.",
             "- **Aucune actualité** : NFP, CPI et banques centrales ne sont ni évités ni signalés. Or spreads et glissements explosent à ces moments, et certaines prop firms y interdisent de trader.",
             "- **Aucune donnée de carnet** : spreads fixes, alors qu'ils s'élargissent à l'ouverture et la nuit.",
+            "- **Règles réelles** : elles varient. [FTMO](https://ftmo.com/en/trading-objectives/) (page lue le 27/12/2026) calcule la limite du jour depuis le solde à minuit, et non depuis la valeur latente comme ici. "
+            "Il annonce aussi, pour les comptes Swing achetés depuis le 17/12/2026 dans certains pays, 3 % de perte par jour et 6 % d'objectif en phase 2 : plus dur que ce qui est simulé.",
             "- **Monte Carlo** : il suppose que l'avenir ressemble à ces trois ans. Il ne crée aucune information nouvelle.",
             "- **Frais du challenge, règles de cohérence et partage des gains** non comptés.\n",
             "Résultats simulés, sans garantie pour l'avenir. Relancer : `python3 scripts/prop_firm.py`.\n"]
@@ -448,7 +465,8 @@ def main() -> int:
         blocked[k] = skipped["coupe-circuit"]
         used = {t: h1[t] for t in (idx if k == "A" else ACTIFS)}
         days, s = equity(taken, used), stats(taken)
-        phases = {ph: {"Monte Carlo": monte_carlo(days, x), "Fenêtres glissantes": rolling(days, x), "temoin": monte_carlo(days, x, centre=True)} for ph, x in TARGETS.items()}
+        phases = {ph: {"Monte Carlo": monte_carlo(days, x), "Fenêtres glissantes": rolling(days, x), "temoin": monte_carlo(days, x, centre=True),
+                      "bornes": [monte_carlo(days, x, shift=(b - s["net"]["r"]) * RISK * s["n"] / len(days))["reussite"] for b in s["net"]["ic"]]} for ph, x in TARGETS.items()}
         res[k] = {"nom": name, "taken": taken, "stats": s, "courbe": curve_stats(days), "challenges": phases,
                   "sorties": {w: 100 * float(np.mean([t["raison"] == w for t in taken])) for w in ("objectif", "stop", "horaire")}}
         cells.append((k, "**Tous**", s))
@@ -461,10 +479,12 @@ def main() -> int:
             years.append((k, y, len(r), float(np.mean(r)), float(np.sum(r) * RISK)))
         pairs = []
         for t in taken:
+            if t["entree_le"] < m15[t["ticker"]].index[0]:
+                continue
             ends = h1[t["ticker"]].index
             same = [z for z in ends[ends.searchsorted(t["entree_le"]):][:200] if (z.date() == t["entree_le"].tz_convert(ends.tz).date() if k == "A" else z.isocalendar()[:2] == t["entree_le"].tz_convert(ends.tz).isocalendar()[:2])]
             t["limite"] = same[-1].tz_convert("UTC")
-            if t["entree_le"] >= m15[t["ticker"]].index[0] and (x := replay(t, m15[t["ticker"]])):
+            if x := replay(t, m15[t["ticker"]]):
                 pairs.append((t["r_brut"], x["brut"], t["raison"] == x["raison"]))
         if pairs:
             a, b, c = map(np.array, zip(*pairs))
