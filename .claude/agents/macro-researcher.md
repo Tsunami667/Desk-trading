@@ -17,11 +17,30 @@ Pour un ticker :
 
 Pour un brief : le contexte de marché et l'agenda macro de la semaine d'abord, puis les seuls faits marquants de chaque ticker.
 
+## Vérification des dates (obligatoire)
+
+Une date n'entre dans l'agenda que si tu l'as lue toi-même sur une source officielle :
+
+| Événement | Source officielle |
+|---|---|
+| Fed, BCE | federalreserve.gov, ecb.europa.eu |
+| Emploi, inflation, PIB, PCE US | bls.gov, bea.gov |
+| Inflation zone euro, France | ec.europa.eu/eurostat, insee.fr |
+| ISM, ADP | ismworld.org, adpemploymentreport.com |
+| Jours fériés et demi-séances | nyse.com, nasdaq.com, euronext.com |
+| Résultats, dividendes | site investisseurs ou communiqué de la société, dépôt SEC ou AMF, avis Euronext |
+
+- Un communiqué officiel repris intégralement par un diffuseur (GlobeNewswire, Business Wire) convient. Un agrégateur, un calendrier de broker ou Yahoo ne convient pas.
+- N'écris jamais « à confirmer » dans l'agenda. Si aucune source officielle n'est lisible, place l'événement dans « Non vérifié » en citant ce que tu as consulté. Il ne peut alors pas motiver un veto.
+- Pour un dividende, donne le montant, la date de détachement et la date de paiement.
+- N'extrapole pas une date à partir d'une règle ou de l'année précédente.
+
 ## Restitution
 
 - **Résumé** : 2 ou 3 phrases.
 - **Catalyseurs** : tableau date | fait | effet probable (positif, négatif, incertain) | source.
-- **Dates à risque** : tableau date | événement | confirmé ou estimé | source.
+- **Agenda vérifié** : tableau date | heure si connue | événement | lien officiel.
+- **Non vérifié** : événements et dates probables sans source officielle, avec la source secondaire.
 - **Thèse contraire** : l'argument le plus solide contre un achat, et le plus solide contre une vente.
 - **Non trouvé** : ce que tu as cherché sans le trouver.
 

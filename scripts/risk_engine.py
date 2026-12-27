@@ -1,6 +1,7 @@
 """Moteur de risque du desk.
 
   python3 scripts/risk_engine.py heat    # heat, expositions, corrélations 90 j des positions ouvertes
+  python3 scripts/risk_engine.py secteurs   # corrélations 90 j de la watchlist par secteur, et limites
   python3 scripts/risk_engine.py perf    # winrate, expectancy, drawdown, Sharpe, Kelly
   python3 scripts/risk_engine.py plan --ticker AAPL --entry 200 --target 224 \\
       [--stop 191 | --support 193 | --stop-atr 1.5] [--tp1 214 --tp1-pct 50] [--sens short]
@@ -32,14 +33,15 @@ def load_config() -> dict:
 def exposure(positions: list[dict]) -> dict:
     """Exposition (au prix d'entrée) et risque jusqu'au stop actuel, en devise du compte."""
     zero = lambda: {"exposition": 0.0, "risque": 0.0}
-    out = zero() | {"par_ticker": {}, "par_secteur": {}}
+    out = zero() | {"par_ticker": {}, "par_secteur": {}, "par_devise": {}}
     for p in positions:
         sign = 1 if p["sens"] == "long" else -1
         qty_fx = p["quantite_restante"] * p["fx"]
         expo = p["entree"] * qty_fx
         risk = max(0.0, (p["entree"] - p["stop_actuel"]) * sign) * qty_fx
         for d in (out, out["par_ticker"].setdefault(p["ticker"], zero()),
-                  out["par_secteur"].setdefault(p["secteur"], zero())):
+                  out["par_secteur"].setdefault(p["secteur"], zero()),
+                  out["par_devise"].setdefault(p["devise"], zero())):
             d["exposition"] += expo
             d["risque"] += risk
     return out
@@ -121,6 +123,10 @@ def evaluate(*, ticker, sens, entree, stop, objectif, atr, fx, config, positions
         }
         if secteur:
             limits["concentration sectorielle"] = (pct("secteur_max_pct") - sect["exposition"], entree * fx)
+            limits["risque sectoriel"] = (pct("secteur_risque_max_pct") - sect["risque"], risk_ps * fx)
+            lines = {p["ticker"] for p in positions if p["secteur"] == secteur} | {ticker}
+            if len(lines) > c["secteur_max_positions"]:
+                vetos.append(f"{len(lines)} positions dans le secteur {secteur} (max {c['secteur_max_positions']})")
         else:
             reserves.append("secteur inconnu : concentration sectorielle non contrôlée")
         sizes = {k: max(0, math.floor(room / unit + EPS)) for k, (room, unit) in limits.items()}
@@ -145,9 +151,22 @@ def evaluate(*, ticker, sens, entree, stop, objectif, atr, fx, config, positions
             "heat_avant_pct": share(cur["risque"]), "heat_apres_pct": share(cur["risque"] + risk),
             "exposition_apres_pct": share(cur["exposition"] + amount),
             "secteur_apres_pct": sect_after if secteur else None,
+            "secteur_risque_apres_pct": share(sect["risque"] + risk) if secteur else None,
             "positions_ouvertes": sorted(cur["par_ticker"]),
         }
     return {"verdict": verdict(vetos, reserves), "vetos": vetos, "reserves": reserves, **out}
+
+
+def fx_impact(montant: float, risque: float, gain: float, capital: float, choc_pct: float) -> dict:
+    """Effet, sur une ligne longue, d'une hausse de la devise du compte (EUR/USD qui monte)."""
+    k = 1 + choc_pct / 100
+    loss = montant - montant / k
+    at_stop = montant - (montant - risque) / k
+    return {"choc_pct": choc_pct, "perte_change_seul": round(loss, 2),
+            "perte_change_seul_pct": round(loss / capital * 100, 2),
+            "perte_au_stop_avec_choc": round(at_stop, 2),
+            "perte_au_stop_avec_choc_pct": round(at_stop / capital * 100, 2),
+            "hausse_paire_annulant_le_gain_vise_pct": round(gain / montant * 100, 1) if montant else None}
 
 
 def verdict(vetos, reserves) -> str:
@@ -246,6 +265,7 @@ def portfolio(positions: list[dict], config: dict, corr=None) -> dict:
         "exposition_pct": share(cur["exposition"]),
         "par_ticker": {k: line(v) for k, v in cur["par_ticker"].items()},
         "par_secteur": {k: line(v) for k, v in cur["par_secteur"].items()},
+        "par_devise": {k: line(v) for k, v in cur["par_devise"].items()},
         "correlations_90j": {}, "paires_correlees": [],
     }
     if corr is not None:
@@ -269,6 +289,48 @@ def cmd_heat() -> int:
     return 0
 
 
+def sector_view(sectors: dict, positions: list[dict], corr, config: dict) -> list[dict]:
+    """Par secteur de la watchlist : corrélations 90 j entre titres et marge restante face aux limites."""
+    cur, capital, out = exposure(positions), config.get("capital"), []
+    for s in sorted({v for v in sectors.values() if v}):
+        t = [k for k, v in sectors.items() if v == s]
+        used = cur["par_secteur"].get(s, {"risque": 0.0, "exposition": 0.0})
+        share = lambda x: round(x / capital * 100, 2) if capital else None
+        out.append({
+            "secteur": s, "tickers": t,
+            "correlations_90j": {f"{a}/{b}": None if corr.loc[a, b] != corr.loc[a, b] else round(float(corr.loc[a, b]), 2)
+                                 for i, a in enumerate(t) for b in t[i + 1:]},
+            "positions": len({p["ticker"] for p in positions if p["secteur"] == s}),
+            "positions_max": config["secteur_max_positions"],
+            "risque_pct": share(used["risque"]), "risque_max_pct": config["secteur_risque_max_pct"],
+            "exposition_pct": share(used["exposition"]), "exposition_max_pct": config["secteur_max_pct"],
+        })
+    return out
+
+
+def cmd_sectors() -> int:
+    import fundamentals
+    import indicators as ind
+    import journal
+    import market
+
+    pos = journal.open_positions()
+    watch = json.loads(ind.WATCHLIST.read_text()).get("tickers", [])
+    sectors, closes, err = {p["ticker"]: p["secteur"] for p in pos}, {}, {}
+    for t in dict.fromkeys(watch + list(sectors)):
+        try:
+            closes[t] = ind.closes_by_day(t)
+            sectors.setdefault(t, fundamentals.fetch(t)["secteur"])
+        except Exception as e:
+            err[t] = f"{type(e).__name__}: {e}"
+    sectors = {t: s for t, s in sectors.items() if t in closes}
+    print(json.dumps({"releve_a": market.now_utc(),
+                      "secteurs": sector_view(sectors, pos, ind.correlation_matrix(closes), load_config()),
+                      "secteur_inconnu": [t for t, s in sectors.items() if not s], "erreurs": err},
+                     ensure_ascii=False, indent=1))
+    return 0
+
+
 def cmd_perf() -> int:
     import journal
 
@@ -281,6 +343,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("heat")
+    sub.add_parser("secteurs")
     sub.add_parser("perf")
     p = sub.add_parser("plan")
     p.add_argument("--ticker", required=True, type=str.upper)
@@ -295,7 +358,7 @@ def main() -> int:
     g.add_argument("--stop-atr", type=float)
     p.add_argument("--quantite", type=float, help="taille à contrôler (défaut : taille max autorisée)")
     a = parser.parse_args()
-    return {"heat": cmd_heat, "perf": cmd_perf, "plan": lambda: cmd_plan(a)}[a.cmd]()
+    return {"heat": cmd_heat, "secteurs": cmd_sectors, "perf": cmd_perf, "plan": lambda: cmd_plan(a)}[a.cmd]()
 
 
 def cmd_plan(a) -> int:
@@ -320,10 +383,11 @@ def cmd_plan(a) -> int:
         stop = a.entry - sign * (c["stop_atr_defaut"] if a.stop_atr is None else a.stop_atr) * atr
 
     others = list(dict.fromkeys(p["ticker"] for p in positions if p["ticker"] != a.ticker))
+    quote = market.fx_quote(m["devise"], c["devise"])
     row = ind.correlation_matrix({t: ind.closes_by_day(t) for t in [a.ticker] + others}).loc[a.ticker]
     known = {t: float(row[t]) for t in others if row[t] == row[t]}
     r = evaluate(ticker=a.ticker, sens=a.sens, entree=a.entry, stop=stop, objectif=a.target, atr=atr,
-                 fx=market.fx_rate(m["devise"], c["devise"]), config=c, positions=positions, quantite=a.quantite,
+                 fx=quote["fx"], config=c, positions=positions, quantite=a.quantite,
                  tp1=a.tp1, tp1_pct=a.tp1_pct, secteur=f["secteur"], correlations=known)
     r["reserves"] += [f"corrélation avec {t} incalculable (historique commun trop court)"
                       for t in others if t not in known]
@@ -340,6 +404,14 @@ def cmd_plan(a) -> int:
     if "winrate_pct" in perf and r["ratio_rr"] is not None:
         # Hypothèse : le winrate passé s'applique à ce plan, et une perte vaut 1 R.
         ev = round(perf["winrate_pct"] / 100 * (r["ratio_rr"] + 1) - 1, 2)
+    change = None
+    if quote["paire"]:
+        change = {k: quote[k] for k in ("paire", "cours", "horodatage")}
+        if r["quantite"] and a.sens == "long":
+            change |= fx_impact(r["montant_position"], r["risque_montant"], r["gain_vise"], c["capital"],
+                                c["choc_change_pct"])
+    r |= {"source": "Yahoo Finance", "releve_a": market.now_utc(), "dernier_prix": m["dernier_prix"],
+          "horodatage_prix": m["horodatage_prix"], "change": change}
     r |= {"verdict": verdict(r["vetos"], r["reserves"]), "devise": m["devise"], "regime": reg,
           "esperance_du_plan_r": ev, "kelly": k, "avertissement_stats": perf["avertissement"], "alertes": alertes}
     print(json.dumps(r, ensure_ascii=False, indent=1))

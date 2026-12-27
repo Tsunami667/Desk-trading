@@ -179,6 +179,7 @@ def metrics(ticker: str) -> dict:
         "age_jours": m["age_jours"],
         "seance_en_cours": m["seance_en_cours"],
         "dernier_prix": _r(m["dernier_prix"], 4),
+        "horodatage_prix": m["horodatage_prix"],
         "cloture": _r(last, 4),
     }
     for n in (1, 5, 20):
@@ -243,7 +244,7 @@ def main() -> int:
     for r in res:
         if "momentum" in r:
             r["momentum"]["classement_watchlist"] = ranks.get(r["ticker"])
-    print(json.dumps({"resultats": res, "erreurs": err}, ensure_ascii=False, indent=1))
+    print(json.dumps({"source": "Yahoo Finance", "releve_a": market.now_utc(), "resultats": res, "erreurs": err}, ensure_ascii=False, indent=1))
     return 0 if res else 1
 
 

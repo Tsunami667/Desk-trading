@@ -17,7 +17,8 @@ import risk_engine as risk
 CFG = {"capital": 10000, "devise": "EUR", "risque_max_par_trade_pct": 1.0, "ratio_rr_min": 2.0,
        "stop_atr_defaut": 2.0, "stop_atr_min": 1.5, "stop_atr_max": 3.0, "position_max_pct": 20.0,
        "exposition_max_pct": 100.0, "heat_max_pct": 5.0, "secteur_alerte_pct": 25.0,
-       "secteur_max_pct": 40.0, "correlation_alerte": 0.7, "correlation_veto": 0.85,
+       "secteur_max_pct": 40.0, "secteur_max_positions": 2, "secteur_risque_max_pct": 2.0,
+        "correlation_alerte": 0.7, "correlation_veto": 0.85,
        "resultats_alerte_jours": 10, "trades_min_stats": 100}
 
 
@@ -27,7 +28,7 @@ def ev(positions=(), config=CFG, **kw):
 
 
 def pos(ticker, qty, entree=100, stop=90, sens="long", secteur="Autre"):
-    return {"ticker": ticker, "quantite_restante": qty, "secteur": secteur, "entree": entree, "stop_actuel": stop, "sens": sens, "fx": 1.0}
+    return {"ticker": ticker, "quantite_restante": qty, "secteur": secteur, "entree": entree, "stop_actuel": stop, "sens": sens, "fx": 1.0, "devise": "EUR"}
 
 
 def test_rsi_reference_wilder():
@@ -157,6 +158,26 @@ def closed(rs, start=date(2026, 1, 1)):
     return [{"id": i, "date_entree": (start + timedelta(7 * i)).isoformat(), "r_multiple": r, "pnl": r * 100,
              "date_sortie": (start + timedelta(7 * i + 5)).isoformat(), "setup": "s", "derogation": ""}
             for i, r in enumerate(rs)]
+
+
+def test_limites_sectorielles():
+    two = [pos("Y", 1, secteur="Tech"), pos("Z", 1, secteur="Tech")]
+    assert any("3 positions" in v for v in ev(two)["vetos"])
+    assert not any("positions dans" in v for v in ev(two, ticker="Y")["vetos"])  # renforcement
+    r = ev([pos("Y", 15, secteur="Tech")])  # 1,5 % déjà risqué : reste 0,5 %
+    assert r["facteur_limitant"] == "risque sectoriel" and r["quantite"] == 5
+
+
+def test_impact_change():
+    f = risk.fx_impact(1050, 105, 52.5, 10000, 5)
+    assert f["perte_change_seul"] == 50 and f["perte_au_stop_avec_choc"] == 150
+    assert f["hausse_paire_annulant_le_gain_vise_pct"] == 5
+
+
+def test_vue_sectorielle():
+    m = pd.DataFrame([[1, 0.8], [0.8, 1]], index=["A", "B"], columns=["A", "B"])
+    v = risk.sector_view({"A": "Tech", "B": "Tech"}, [pos("A", 10, secteur="Tech")], m, CFG)[0]
+    assert v["correlations_90j"] == {"A/B": 0.8} and (v["positions"], v["risque_pct"]) == (1, 1)
 
 
 def test_performance():

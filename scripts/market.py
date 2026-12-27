@@ -24,6 +24,18 @@ def by_day(close: pd.Series) -> pd.Series:
     return close.set_axis(close.index.date)
 
 
+def _stamp(x) -> str | None:
+    """Horodatage Yahoo (epoch ou Timestamp) en ISO 8601 UTC."""
+    if x is None:
+        return None
+    t = pd.Timestamp(x, unit="s", tz="UTC") if isinstance(x, (int, float)) else pd.Timestamp(x)
+    return (t.tz_localize("UTC") if t.tz is None else t.tz_convert("UTC")).isoformat(timespec="minutes")
+
+
+def now_utc() -> str:
+    return pd.Timestamp.now(tz="UTC").isoformat(timespec="minutes")
+
+
 @lru_cache(maxsize=None)
 def load(ticker: str) -> dict:
     """Barres journalières terminées + dernier prix.
@@ -60,6 +72,7 @@ def load(ticker: str) -> dict:
     return {
         "df": df,
         "dernier_prix": last_price,
+        "horodatage_prix": _stamp(meta.get("regularMarketTime")),
         "seance_en_cours": in_session,
         "devise": meta.get("currency"),
         "age_jours": (now.date() - df.index[-1].date()).days,
@@ -78,16 +91,23 @@ def next_earnings(handle) -> str | None:
     return future[0].isoformat() if future else None
 
 
-def fx_rate(devise: str, compte: str) -> float:
-    """Valeur, en devise du compte, d'une unité de la devise de cotation."""
+def fx_quote(devise: str, compte: str) -> dict:
+    """Taux de conversion et cotation d'origine.
+
+    `fx` = valeur, en devise du compte, d'une unité de la devise de cotation. La paire est lue dans
+    le sens usuel (EURUSD pour un compte en EUR et un titre en USD), puis inversée.
+    """
     if not devise:
         raise ValueError("devise de cotation inconnue")
     factor = 1.0
     if devise in ("GBp", "GBX"):  # Londres cote en pence
         devise, factor = "GBP", 0.01
     if devise == compte:
-        return factor
-    h = yf.Ticker(f"{devise}{compte}=X").history(period="5d")
+        return {"fx": factor, "paire": None, "cours": None, "horodatage": None}
+    t = yf.Ticker(f"{compte}{devise}=X")
+    h = t.history(period="5d")
     if h.empty or h["Close"].dropna().empty:
-        raise ValueError(f"taux de change {devise}/{compte} indisponible")
-    return factor * float(h["Close"].dropna().iloc[-1])
+        raise ValueError(f"taux de change {compte}/{devise} indisponible")
+    rate = float(h["Close"].dropna().iloc[-1])
+    return {"fx": factor / rate, "paire": f"{compte}/{devise}", "cours": round(rate, 4),
+            "horodatage": _stamp((t.history_metadata or {}).get("regularMarketTime"))}

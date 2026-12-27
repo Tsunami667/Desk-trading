@@ -29,13 +29,13 @@ def compute() -> dict:
         m = market.load(t)
         c = m["df"]["Close"]
         p, m50, m200 = (float(x) for x in (c.iloc[-1], ind.sma(c, 50).iloc[-1], ind.sma(c, 200).iloc[-1]))
-        b[t] = {"date_barre": c.index[-1].date().isoformat(), "cloture": round(p, 2),
+        b[t] = {"date_barre": c.index[-1].date().isoformat(), "horodatage_prix": m["horodatage_prix"], "cloture": round(p, 2),
                 "mm50": round(m50, 2), "mm200": round(m200, 2),
                 "sup_mm50": p > m50, "sup_mm200": p > m200, "mm50_sup_mm200": m50 > m200}
     v = market.load("^VIX")["df"]["Close"]
     vix = float(v.iloc[-1])
     r = classify(b["SPY"], b["QQQ"], vix)
-    return {"regime": r, "biais_haussier_valide": r != "DEFAVORABLE", **b,
+    return {"source": "Yahoo Finance", "releve_a": market.now_utc(), "regime": r, "biais_haussier_valide": r != "DEFAVORABLE", **b,
             "VIX": {"date_barre": v.index[-1].date().isoformat(), "niveau": round(vix, 2),
                     "var_5j_pct": round((vix / float(v.iloc[-6]) - 1) * 100, 2)}}
 

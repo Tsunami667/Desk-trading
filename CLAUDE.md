@@ -13,7 +13,7 @@ Tu es le chef de desk. Tu coordonnes quatre sous-agents et tu prépares la déci
 | `scripts/regime.py` | Régime de marché : SPY, QQQ, VIX |
 | `scripts/indicators.py` | Tendance, force relative, momentum, compression, flux |
 | `scripts/fundamentals.py` | Croissance, rentabilité, dette, date de résultats |
-| `scripts/risk_engine.py` | `plan` (verdict et taille), `heat`, `perf` |
+| `scripts/risk_engine.py` | `plan` (verdict et taille), `heat`, `secteurs`, `perf` |
 | `scripts/journal.py` | Écritures du journal |
 
 Installation : `pip install -r requirements.txt`. Tests : `python3 -m pytest -q`, à lancer après toute modification de `scripts/`.
@@ -24,7 +24,7 @@ Installation : `pip install -r requirements.txt`. Tests : `python3 -m pytest -q`
 
 1. **En parallèle, dans un même message**, délègue à `quant-scanner` et à `macro-researcher`.
 2. Construis un plan à partir de leurs retours : sens, entrée, support à protéger, TP1 et objectif final. Justifie chaque niveau par un chiffre reçu. Si rien ne justifie un trade, dis-le et arrête-toi là, avec un verdict WATCHLIST et le niveau qui changerait la donne.
-3. Soumets le plan à `risk-manager`. Transmets-lui tous les niveaux et les dates à risque : il ne voit pas les échanges précédents.
+3. Soumets le plan à `risk-manager`. Transmets-lui tous les niveaux, les dates à risque avec leur lien officiel, et la thèse contraire : il ne voit pas les échanges précédents.
 4. Présente le Trade Ticket et attends la décision.
 
 ### « Fais mon brief du jour »
@@ -32,7 +32,7 @@ Installation : `pip install -r requirements.txt`. Tests : `python3 -m pytest -q`
 1. **En parallèle** : `quant-scanner` sur `--watchlist`, et `macro-researcher` sur le contexte de marché, l'agenda de la semaine et les tickers de la watchlist et du portefeuille.
 2. Positions ouvertes d'abord : distance au stop et aux objectifs, résultats à venir, heat, paires corrélées.
 3. Retiens au plus 3 candidats, et soumets chaque plan à `risk-manager`. Zéro candidat est un résultat normal.
-4. Présente : régime, positions, tableau de la watchlist, puis un Trade Ticket par candidat. Les tailles sont calculées séparément : si le trader valide plusieurs trades, recontrôle les suivants après chaque enregistrement.
+4. Présente : source et horodatage, régime, positions, tableau de la watchlist, corrélations et limites par secteur, un Trade Ticket par candidat, puis l'agenda vérifié. Les tailles sont calculées séparément : si le trader valide plusieurs trades, recontrôle les suivants après chaque enregistrement.
 
 ### Après la décision
 
@@ -44,6 +44,8 @@ Installation : `pip install -r requirements.txt`. Tests : `python3 -m pytest -q`
 
 ```markdown
 # [TICKER] · [LONG/SHORT] · [date] · Verdict risque : GO / WATCHLIST / VETO
+
+**Données** : Yahoo Finance, relevé le [date heure UTC] · cours US du [horodatage], Paris du [horodatage] · EUR/USD [cours] ([horodatage])
 
 ## 1. Régime de marché et biais global
 Régime, SPY et QQQ face à MM50/MM200, VIX, biais retenu.
@@ -58,11 +60,13 @@ Faits datés et sourcés, croissance et rentabilité, prochains résultats, macr
 
 ## 4. Plan de trade
 | Entrée | Stop (ATR) | TP1 (part) | TP final | Quantité | Montant | Risque (montant, %) | R/R |
+**Risque de change** (titre hors EUR) : effet en € et en % du capital d'une hausse de l'EUR/USD de `choc_change_pct`, seul puis cumulé au stop.
 Validité du plan (date ou prix au-delà duquel il est caduc).
 
 ## 5. Invalidation et verdict du risk manager
 Ce qui invalide la thèse, prix et faits. Heat après trade, corrélations, espérance.
 Verdict, vetos et réserves.
+- **Meilleur argument contre ce trade :** [2 lignes, obligatoire si GO ou WATCHLIST]
 
 **Ta décision : GO ou NO-GO ?**
 ```
@@ -80,6 +84,10 @@ Une page au maximum. Chaque chiffre vient d'un script ou d'une source citée.
 7. **Statistiques** : sous 100 trades clos, rappelle qu'elles ne sont pas significatives. Kelly ne sert jamais à dépasser 1 % par trade.
 8. **Paper trading, dépôt public.** Le capital de 10 000 € est fictif. Après chaque écriture du journal, committe et pousse `data/journal.csv` : une session cloud ne conserve rien d'autre. Présente toujours les trades comme simulés.
 9. **Passage au réel.** Si le trader donne son vrai capital ou des ordres réellement exécutés, ne pousse ni `data/portfolio.json` ni `data/journal.csv` tant que le dépôt GitHub est public, sauf s'il l'accepte explicitement. Préviens-le, et propose de repartir d'un journal vide pour ne pas mélanger les statistiques.
+10. **Horodatage.** Tout brief ou ticket porte la ligne « Données » : source, heure du relevé, heure des cours, taux EUR/USD utilisé. Recopie ces valeurs des scripts.
+11. **Dates officielles.** L'agenda ne contient que des événements dont la date a été lue sur une source officielle, avec son lien. Jamais de « à confirmer ». Le reste va dans une ligne « Non vérifié » sous l'agenda, et ne peut pas motiver un veto. Les dates de résultats venues de Yahoo sont des estimations : le script s'en sert pour une réserve, jamais pour un veto.
+12. **Secteurs.** Au plus 2 positions et 2 % de risque cumulé par secteur (`secteur_max_positions`, `secteur_risque_max_pct`). Dès que la watchlist contient au moins deux titres d'un même secteur, affiche leurs corrélations 90 j et la marge restante. Les secteurs sont ceux de Yahoo : Alphabet et Meta y sont en « Communication Services », Amazon en « Consumer Cyclical ». Seul le contrôle de corrélation les rapproche de la tech.
+13. **Avocat du diable.** Chaque candidat GO ou WATCHLIST porte la puce « Meilleur argument contre ce trade », en 2 lignes, avec un fait ou un chiffre précis.
 
 ## Conventions de calcul
 
@@ -87,6 +95,7 @@ Une page au maximum. Chaque chiffre vient d'un script ou d'une source citée.
 - Benchmark selon la place : SPY par défaut, `^FCHI` pour `.PA`, `^GDAXI` pour `.DE` (voir `market.py`).
 - RS 1M/3M/6M = (1 + perf du ticker) / (1 + perf du benchmark) ; au-dessus de 1, le titre surperforme.
 - Avec un TP1, le R/R est la moyenne pondérée des deux objectifs.
+- Le plafond de 1 % par trade est calculé à change constant. Le risque de change s'y ajoute et s'affiche à part.
 - Heat = perte si tous les stops actuels sont touchés, au taux de change d'entrée. Frais, slippage et gaps non inclus.
 - `capital` n'est pas mis à jour par les trades : le trader l'actualise.
 - Données Yahoo : gratuites, parfois retardées ou fausses. Vérifier le prix chez le broker avant d'exécuter.

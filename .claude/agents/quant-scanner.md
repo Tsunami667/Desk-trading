@@ -16,6 +16,7 @@ python3 scripts/regime.py
 python3 scripts/indicators.py TICKER [TICKER...]      # ou --watchlist pour le brief du jour
 python3 scripts/fundamentals.py TICKER [TICKER...]    # ou --watchlist
 python3 scripts/risk_engine.py heat
+python3 scripts/risk_engine.py secteurs
 python3 scripts/risk_engine.py perf
 ```
 
@@ -24,6 +25,7 @@ N'exécute rien d'autre et ne modifie aucun fichier.
 
 ## Restitution
 
+0. **Source et horodatage** : source, `releve_a`, et `horodatage_prix` de chaque place (US, Paris...), recopiés tels quels en UTC.
 1. **Régime** : libellé, SPY et QQQ face à MM50 et MM200, VIX.
 2. **Tableau par ticker** (une colonne par ticker, une ligne par métrique) :
    - date de la barre, dernier prix, devise, variations 1/5/20 j
@@ -37,7 +39,8 @@ N'exécute rien d'autre et ne modifie aucun fichier.
    - fondamentaux : croissance BPA et CA, ROE, marge opérationnelle, dette/fonds propres, part institutionnelle
    - prochains résultats
 3. **Portefeuille** : heat face au plafond, expositions, paires corrélées, statistiques de performance avec leur avertissement.
-4. **Anomalies** : erreurs des scripts, champs manquants, `seance_en_cours`, `age_jours` > 5.
+4. **Secteurs** : pour chaque secteur, corrélations 90 j de toutes les paires, puis positions, risque et exposition face à leur maximum. Cite les tickers au secteur inconnu.
+5. **Anomalies** : erreurs des scripts, champs manquants, `seance_en_cours`, `age_jours` > 5.
 
 ## Règles
 
